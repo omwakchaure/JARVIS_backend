@@ -8,29 +8,38 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"jarvis/backend/internal/resume"
 )
 
 var applicationStatuses = map[string]bool{"saved": true, "applied": true, "interviewing": true, "offer": true, "rejected": true, "withdrawn": true}
 
 type Application struct {
-	ID          int64   `json:"id"`
-	JobID       int64   `json:"job_id"`
-	JobTitle    string  `json:"job_title"`
-	CompanyName string  `json:"company_name"`
-	JobURL      string  `json:"job_url"`
-	Location    string  `json:"location"`
-	ResumeID    *int64  `json:"resume_id"`
-	ResumeName  *string `json:"resume_name"`
-	Status      string  `json:"status"`
-	Notes       string  `json:"notes"`
-	AppliedAt   *string `json:"applied_at"`
-	CreatedAt   string  `json:"created_at"`
-	UpdatedAt   string  `json:"updated_at"`
+	ID             int64   `json:"id"`
+	JobID          int64   `json:"job_id"`
+	JobTitle       string  `json:"job_title"`
+	CompanyName    string  `json:"company_name"`
+	JobURL         string  `json:"job_url"`
+	Location       string  `json:"location"`
+	CompanyAddress string  `json:"company_address"`
+	ContactEmail   string  `json:"contact_email"`
+	ContactPhone   string  `json:"contact_phone"`
+	JobDescription string  `json:"job_description"`
+	EmailSentAt    *string `json:"email_sent_at"`
+	ResumeID       *int64  `json:"resume_id"`
+	ResumeName     *string `json:"resume_name"`
+	Status         string  `json:"status"`
+	Notes          string  `json:"notes"`
+	AppliedAt      *string `json:"applied_at"`
+	CreatedAt      string  `json:"created_at"`
+	UpdatedAt      string  `json:"updated_at"`
 }
 
 const applicationSelect = `
-	SELECT a.id, a.job_id, j.title, j.company_name, j.source_url, j.location, a.resume_id, r.name,
-	       a.status, a.notes, a.applied_at, a.created_at, a.updated_at
+	SELECT a.id, a.job_id, j.title, j.company_name, j.source_url, j.location,
+	       COALESCE(NULLIF(a.company_address, ''), j.location), COALESCE(NULLIF(a.contact_email, ''), j.contact_email),
+	       COALESCE(NULLIF(a.contact_phone, ''), j.contact_phone), COALESCE(NULLIF(a.job_description, ''), j.description),
+	       a.email_sent_at, a.resume_id, r.name, a.status, a.notes, a.applied_at, a.created_at, a.updated_at
 	FROM applications a
 	JOIN jobs j ON j.id = a.job_id
 	LEFT JOIN resumes r ON r.id = a.resume_id`
@@ -40,8 +49,10 @@ func scanApplication(row interface{ Scan(...any) error }) (Application, error) {
 	var resumeID sql.NullInt64
 	var resumeName sql.NullString
 	var applied sql.NullTime
+	var emailSent sql.NullTime
 	var created, updated time.Time
-	if err := row.Scan(&a.ID, &a.JobID, &a.JobTitle, &a.CompanyName, &a.JobURL, &a.Location, &resumeID, &resumeName,
+	if err := row.Scan(&a.ID, &a.JobID, &a.JobTitle, &a.CompanyName, &a.JobURL, &a.Location,
+		&a.CompanyAddress, &a.ContactEmail, &a.ContactPhone, &a.JobDescription, &emailSent, &resumeID, &resumeName,
 		&a.Status, &a.Notes, &applied, &created, &updated); err != nil {
 		return a, err
 	}
@@ -52,6 +63,7 @@ func scanApplication(row interface{ Scan(...any) error }) (Application, error) {
 		a.ResumeName = &resumeName.String
 	}
 	a.AppliedAt, a.CreatedAt, a.UpdatedAt = nullTime(applied), fmtTime(created), fmtTime(updated)
+	a.EmailSentAt = nullTime(emailSent)
 	return a, nil
 }
 
@@ -112,6 +124,27 @@ func (h Handler) CreateApplication(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if in.Status == "applied" {
+		if in.ResumeID == nil {
+			badRequest(c, "choose a resume before marking an eligible application")
+			return
+		}
+		var resumeText, location, salary, email, title, description string
+		if err := h.DB.QueryRowContext(ctx, `SELECT text_content FROM resumes WHERE id = $1`, *in.ResumeID).Scan(&resumeText); err != nil {
+			badRequest(c, "resume does not exist or has no extracted text")
+			return
+		}
+		if err := h.DB.QueryRowContext(ctx, `SELECT title, location, salary, contact_email, description FROM jobs WHERE id = $1`, in.JobID).
+			Scan(&title, &location, &salary, &email, &description); err != nil {
+			badRequest(c, "job does not exist")
+			return
+		}
+		match := resume.MatchJob(resumeText, title+"\n"+description)
+		if !meetsJobCriteria(location, salary, email, title+"\n"+description, match.SkillScore, 60) {
+			badRequest(c, "this role does not meet your current criteria: India or remote, at least 4 LPA, up to 1 year required, 60% skill match, and a contact email")
+			return
+		}
+	}
 	var existing int64
 	if err := h.DB.QueryRowContext(ctx, `SELECT id FROM applications WHERE job_id = $1 LIMIT 1`, in.JobID).Scan(&existing); err == nil {
 		c.JSON(http.StatusConflict, gin.H{"error": "this job is already in your tracker", "id": existing})
@@ -119,11 +152,17 @@ func (h Handler) CreateApplication(c *gin.Context) {
 	}
 	var id int64
 	err := h.DB.QueryRowContext(ctx, `
-		INSERT INTO applications (job_id, resume_id, status, notes, applied_at)
-		VALUES ($1, $2, $3, $4, CASE WHEN $3 = 'saved' THEN NULL ELSE NOW() END)
+		INSERT INTO applications (job_id, resume_id, status, notes, applied_at, contact_email, contact_phone, company_address, job_description)
+		SELECT j.id, $2, $3, $4, CASE WHEN $3 = 'saved' THEN NULL ELSE NOW() END,
+		       j.contact_email, j.contact_phone, j.location, j.description
+		FROM jobs j WHERE j.id = $1
 		RETURNING id`, in.JobID, in.ResumeID, in.Status, strings.TrimSpace(in.Notes)).Scan(&id)
 	if isFKViolation(err) {
 		badRequest(c, "job or resume does not exist")
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		badRequest(c, "job does not exist")
 		return
 	}
 	if err != nil {
@@ -163,6 +202,37 @@ func (h Handler) UpdateApplication(c *gin.Context) {
 	if in.Status != nil && !applicationStatuses[*in.Status] {
 		badRequest(c, "invalid status")
 		return
+	}
+	if in.Status != nil && *in.Status == "applied" {
+		var jobID int64
+		var resumeID sql.NullInt64
+		if err := h.DB.QueryRowContext(c.Request.Context(), `SELECT job_id, resume_id FROM applications WHERE id = $1`, id).
+			Scan(&jobID, &resumeID); err != nil {
+			notFound(c, "application")
+			return
+		}
+		if in.ResumeID != nil {
+			resumeID = sql.NullInt64{Int64: *in.ResumeID, Valid: true}
+		} else if in.ClearResume {
+			resumeID = sql.NullInt64{}
+		}
+		if !resumeID.Valid {
+			badRequest(c, "choose a resume before marking an eligible application")
+			return
+		}
+		var resumeText, location, salary, email, title, description string
+		err := h.DB.QueryRowContext(c.Request.Context(), `SELECT r.text_content, j.location, j.salary, j.contact_email, j.title, j.description
+			FROM resumes r CROSS JOIN jobs j WHERE r.id = $1 AND j.id = $2`, resumeID.Int64, jobID).
+			Scan(&resumeText, &location, &salary, &email, &title, &description)
+		if err != nil {
+			badRequest(c, "resume or job does not exist")
+			return
+		}
+		match := resume.MatchJob(resumeText, title+"\n"+description)
+		if !meetsJobCriteria(location, salary, email, title+"\n"+description, match.SkillScore, 60) {
+			badRequest(c, "this role does not meet your current application criteria")
+			return
+		}
 	}
 	var jobID int64
 	err := h.DB.QueryRowContext(c.Request.Context(), `

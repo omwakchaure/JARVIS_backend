@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,6 +25,8 @@ type Job struct {
 	SourceURL      string  `json:"source_url"`
 	Via            string  `json:"via"`
 	Salary         string  `json:"salary"`
+	ContactEmail   string  `json:"contact_email"`
+	ContactPhone   string  `json:"contact_phone"`
 	IsRemote       bool    `json:"is_remote"`
 	Status         string  `json:"status"`
 	PostedAt       *string `json:"posted_at"`
@@ -33,8 +36,17 @@ type Job struct {
 }
 
 const jobColumns = `j.id, j.company_id, j.title, j.company_name, j.location, j.employment_type, j.source_name,
-	j.source_url, j.via, j.salary, j.is_remote, j.status, j.posted_at, j.created_at,
+	j.source_url, j.via, j.salary, j.contact_email, j.contact_phone, j.is_remote, j.status, j.posted_at, j.created_at,
 	EXISTS (SELECT 1 FROM applications a WHERE a.job_id = j.id)`
+
+var jobEmailRE = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
+var jobPhoneRE = regexp.MustCompile(`(?:\+?\d[\d ()\-.]{7,}\d)`)
+
+func extractJobContacts(text string) (string, string) {
+	email := strings.TrimRight(jobEmailRE.FindString(text), ".,;:)")
+	phone := strings.TrimSpace(jobPhoneRE.FindString(text))
+	return email, phone
+}
 
 func scanJob(row interface{ Scan(...any) error }, extra ...any) (Job, error) {
 	var j Job
@@ -42,7 +54,7 @@ func scanJob(row interface{ Scan(...any) error }, extra ...any) (Job, error) {
 	var posted sql.NullTime
 	var created time.Time
 	dest := append([]any{&j.ID, &companyID, &j.Title, &j.CompanyName, &j.Location, &j.EmploymentType, &j.SourceName,
-		&j.SourceURL, &j.Via, &j.Salary, &j.IsRemote, &j.Status, &posted, &created, &j.HasApplication}, extra...)
+		&j.SourceURL, &j.Via, &j.Salary, &j.ContactEmail, &j.ContactPhone, &j.IsRemote, &j.Status, &posted, &created, &j.HasApplication}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return j, err
 	}
@@ -173,11 +185,12 @@ func (h Handler) CreateJob(c *gin.Context) {
 		return
 	}
 	var id int64
+	email, phone := extractJobContacts(in.Description)
 	err := h.DB.QueryRowContext(c.Request.Context(), `
-		INSERT INTO jobs (company_id, title, company_name, location, employment_type, description, source_name, source_url, status, is_remote)
-		VALUES ((SELECT id FROM companies WHERE lower(name) = lower($2) LIMIT 1), $1, $2, $3, $4, $5, 'manual', $6, 'interested', $3 ILIKE '%remote%')
+		INSERT INTO jobs (company_id, title, company_name, location, employment_type, description, source_name, source_url, status, is_remote, contact_email, contact_phone)
+		VALUES ((SELECT id FROM companies WHERE lower(name) = lower($2) LIMIT 1), $1, $2, $3, $4, $5, 'manual', $6, 'interested', $3 ILIKE '%remote%', $7, $8)
 		RETURNING id`, in.Title, in.CompanyName, strings.TrimSpace(in.Location), strings.TrimSpace(in.EmploymentType),
-		strings.TrimSpace(in.Description), strings.TrimSpace(in.SourceURL)).Scan(&id)
+		strings.TrimSpace(in.Description), strings.TrimSpace(in.SourceURL), email, phone).Scan(&id)
 	if err != nil {
 		serverError(c, err)
 		return

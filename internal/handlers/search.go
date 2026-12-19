@@ -250,14 +250,16 @@ func (h Handler) storePostings(ctx context.Context, ids []string, postings [][]c
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO jobs (company_id, external_id, title, company_name, location, employment_type, description,
-		                  source_name, source_url, posted_at, via, salary, is_remote)
-		VALUES ((SELECT id FROM companies WHERE lower(name) = lower($3) LIMIT 1), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		                  source_name, source_url, posted_at, via, salary, is_remote, contact_email, contact_phone)
+		VALUES ((SELECT id FROM companies WHERE lower(name) = lower($3) LIMIT 1), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		ON CONFLICT (source_name, external_id) DO UPDATE SET
 			title = EXCLUDED.title, company_name = EXCLUDED.company_name, location = EXCLUDED.location,
 			employment_type = EXCLUDED.employment_type,
 			description = CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description ELSE jobs.description END,
 			source_url = EXCLUDED.source_url, posted_at = COALESCE(EXCLUDED.posted_at, jobs.posted_at),
-			via = EXCLUDED.via, salary = EXCLUDED.salary, is_remote = EXCLUDED.is_remote
+			via = EXCLUDED.via, salary = EXCLUDED.salary, is_remote = EXCLUDED.is_remote,
+			contact_email = CASE WHEN EXCLUDED.contact_email <> '' THEN EXCLUDED.contact_email ELSE jobs.contact_email END,
+			contact_phone = CASE WHEN EXCLUDED.contact_phone <> '' THEN EXCLUDED.contact_phone ELSE jobs.contact_phone END
 		RETURNING id, (xmax = 0)`)
 	if err != nil {
 		return err
@@ -274,11 +276,12 @@ func (h Handler) storePostings(ctx context.Context, ids []string, postings [][]c
 			if company == "" {
 				company = "Unknown company"
 			}
+			email, phone := extractJobContacts(p.Description)
 			var id int64
 			var inserted bool
 			if err := stmt.QueryRowContext(ctx, p.ExternalID, truncate(p.Title, 300), company, truncate(p.Location, 300),
 				truncate(p.EmploymentType, 100), p.Description, source, p.URL, p.PostedAt, truncate(p.Via, 80),
-				truncate(p.Salary, 120), p.Remote).Scan(&id, &inserted); err != nil {
+				truncate(p.Salary, 120), p.Remote, email, phone).Scan(&id, &inserted); err != nil {
 				return err
 			}
 			out.jobIDs = append(out.jobIDs, id)

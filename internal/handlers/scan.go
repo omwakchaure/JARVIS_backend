@@ -57,13 +57,15 @@ func (h Handler) scanCompany(ctx context.Context, co companyRef) ScanResult {
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO jobs (company_id, external_id, title, company_name, location, employment_type,
-		                  description, source_name, source_url, posted_at, is_remote)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $5 ILIKE '%remote%')
+		                  description, source_name, source_url, posted_at, is_remote, contact_email, contact_phone)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $5 ILIKE '%remote%', $11, $12)
 		ON CONFLICT (source_name, external_id) DO UPDATE SET
 			company_id = EXCLUDED.company_id, title = EXCLUDED.title, company_name = EXCLUDED.company_name,
 			location = EXCLUDED.location, employment_type = EXCLUDED.employment_type, is_remote = EXCLUDED.is_remote,
 			description = CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description ELSE jobs.description END,
-			source_url = EXCLUDED.source_url, posted_at = COALESCE(EXCLUDED.posted_at, jobs.posted_at)
+			source_url = EXCLUDED.source_url, posted_at = COALESCE(EXCLUDED.posted_at, jobs.posted_at),
+			contact_email = CASE WHEN EXCLUDED.contact_email <> '' THEN EXCLUDED.contact_email ELSE jobs.contact_email END,
+			contact_phone = CASE WHEN EXCLUDED.contact_phone <> '' THEN EXCLUDED.contact_phone ELSE jobs.contact_phone END
 		RETURNING (xmax = 0)`)
 	if err != nil {
 		res.Error = "database error"
@@ -76,8 +78,9 @@ func (h Handler) scanCompany(ctx context.Context, co companyRef) ScanResult {
 			continue
 		}
 		var inserted bool
+		email, phone := extractJobContacts(j.Description)
 		if err := stmt.QueryRowContext(ctx, co.ID, j.ExternalID, j.Title, co.Name, j.Location, j.EmploymentType,
-			j.Description, sourceName, j.URL, j.PostedAt).Scan(&inserted); err != nil {
+			j.Description, sourceName, j.URL, j.PostedAt, email, phone).Scan(&inserted); err != nil {
 			res.Error = "database error while saving jobs"
 			return res
 		}

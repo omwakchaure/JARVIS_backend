@@ -150,6 +150,15 @@ func (h Handler) UploadResume(c *gin.Context) {
 	if !h.requireDB(c) {
 		return
 	}
+	var resumeCount int
+	if err := h.DB.QueryRowContext(c.Request.Context(), `SELECT COUNT(*) FROM resumes`).Scan(&resumeCount); err != nil {
+		serverError(c, err)
+		return
+	}
+	if resumeCount >= 3 {
+		c.JSON(http.StatusConflict, gin.H{"error": "you can keep up to three resume versions; delete one before uploading another"})
+		return
+	}
 	header, data, ext, ok := h.readUpload(c)
 	if !ok {
 		return
@@ -398,9 +407,10 @@ func (h Handler) MatchResume(c *gin.Context) {
 
 type RankedJob struct {
 	Job
-	Score         int      `json:"score"`
-	MatchedSkills []string `json:"matched_skills"`
-	MissingSkills []string `json:"missing_skills"`
+	Score           int      `json:"score"`
+	SkillMatchScore int      `json:"skill_match_score"`
+	MatchedSkills   []string `json:"matched_skills"`
+	MissingSkills   []string `json:"missing_skills"`
 }
 
 // ResumeJobMatches ranks stored jobs by fit for this resume.
@@ -416,6 +426,7 @@ func (h Handler) ResumeJobMatches(c *gin.Context) {
 	if !ok {
 		return
 	}
+	minSkillScore := clampInt(c.Query("min_skill_score"), 60, 0, 100)
 	rows, err := h.DB.QueryContext(c.Request.Context(), "SELECT "+jobColumns+`, j.description FROM jobs j
 		WHERE j.status NOT IN ('ignored','archived') ORDER BY COALESCE(j.posted_at, j.created_at) DESC LIMIT 1000`)
 	if err != nil {
@@ -432,10 +443,14 @@ func (h Handler) ResumeJobMatches(c *gin.Context) {
 			return
 		}
 		m := resume.MatchJob(*r.TextContent, j.Title+"\n"+desc)
-		ranked = append(ranked, RankedJob{Job: j, Score: m.Score, MatchedSkills: cap8(m.MatchedSkills), MissingSkills: cap8(m.MissingSkills)})
+		if !meetsJobCriteria(j.Location, j.Salary, j.ContactEmail, j.Title+"\n"+desc, m.SkillScore, minSkillScore) {
+			continue
+		}
+		ranked = append(ranked, RankedJob{Job: j, Score: m.Score, SkillMatchScore: m.SkillScore,
+			MatchedSkills: cap8(m.MatchedSkills), MissingSkills: cap8(m.MissingSkills)})
 	}
 	sort.SliceStable(ranked, func(i, k int) bool { return ranked[i].Score > ranked[k].Score })
-	limit := clampInt(c.Query("limit"), 20, 1, 100)
+	limit := clampInt(c.Query("limit"), 100, 1, 1000)
 	if len(ranked) > limit {
 		ranked = ranked[:limit]
 	}
