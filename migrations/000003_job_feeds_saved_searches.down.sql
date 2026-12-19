@@ -1,0 +1,6 @@
+ALTER TABLE scan_runs DROP COLUMN IF EXISTS label;
+ALTER TABLE scan_runs DROP COLUMN IF EXISTS search_id;
+DROP TABLE IF EXISTS job_searches;
+DROP INDEX IF EXISTS idx_jobs_title_company;
+DROP INDEX IF EXISTS idx_jobs_source_name;
+ALTER TABLE jobs DROP COLUMN IF EXISTS is_remote, DROP COLUMN IF EXISTS salary, DROP COLUMN IF EXISTS via;

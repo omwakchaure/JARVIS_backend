@@ -1,0 +1,6 @@
+DROP TABLE IF EXISTS scan_runs;
+DROP TABLE IF EXISTS hr_contacts;
+DROP TABLE IF EXISTS applications;
+DROP TABLE IF EXISTS resumes;
+DROP TABLE IF EXISTS jobs;
+DROP TABLE IF EXISTS companies;
