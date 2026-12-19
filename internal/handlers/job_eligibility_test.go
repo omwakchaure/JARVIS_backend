@@ -25,34 +25,37 @@ func TestMinimumINRAnnualSalary(t *testing.T) {
 	}
 }
 
-func TestRequiredExperienceYearsUsesUpperBound(t *testing.T) {
+func TestMinimumRequiredExperienceYearsUsesLowerBound(t *testing.T) {
 	tests := []struct {
 		text string
 		want float64
 	}{
-		{text: "0-2 years experience", want: 2},
-		{text: "1 to 3 years experience", want: 3},
-		{text: "1+ years experience", want: 99},
+		{text: "0-3 years experience", want: 0},
+		{text: "1 to 3 years experience", want: 1},
+		{text: "1+ years experience", want: 1},
+		{text: "2+ years experience", want: 2},
 		{text: "1 year experience", want: 1},
 		{text: "Fresher role", want: 0},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
-			if got := requiredExperienceYears(tt.text); got != tt.want {
-				t.Errorf("requiredExperienceYears(%q) = %v, want %v", tt.text, got, tt.want)
+			if got := minimumRequiredExperienceYears(tt.text); got != tt.want {
+				t.Errorf("minimumRequiredExperienceYears(%q) = %v, want %v", tt.text, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestMeetsJobCriteriaRejectsExperienceAboveOneYear(t *testing.T) {
-	for _, jobText := range []string{"0-2 years experience", "1+ years experience"} {
+func TestMeetsJobCriteriaUsesMinimumExperienceRequirement(t *testing.T) {
+	for _, jobText := range []string{"2-3 years experience", "2+ years experience"} {
 		if meetsJobCriteria("India", "4 LPA", "jobs@example.com", jobText, 80, 60) {
 			t.Errorf("meetsJobCriteria accepted %q", jobText)
 		}
 	}
-	if !meetsJobCriteria("India", "4 LPA", "jobs@example.com", "Fresher role", 80, 60) {
-		t.Error("meetsJobCriteria rejected a role meeting all criteria")
+	for _, jobText := range []string{"0-3 years experience", "1+ years experience", "Fresher role"} {
+		if !meetsJobCriteria("India", "4 LPA", "jobs@example.com", jobText, 80, 60) {
+			t.Errorf("meetsJobCriteria rejected %q", jobText)
+		}
 	}
 }

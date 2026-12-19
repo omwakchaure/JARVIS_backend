@@ -34,7 +34,7 @@ func meetsJobCriteria(location, salary, email, jobText string, skillScore, minSk
 	if !ok || annual < 400000 {
 		return false
 	}
-	return requiredExperienceYears(jobText) <= 1
+	return minimumRequiredExperienceYears(jobText) <= 1
 }
 
 func minimumINRAnnualSalary(s string) (float64, bool) {
@@ -69,18 +69,9 @@ func minimumINRAnnualSalary(s string) (float64, bool) {
 	return n, true
 }
 
-func requiredExperienceYears(text string) float64 {
+func minimumRequiredExperienceYears(text string) float64 {
 	m := experienceRE.FindStringSubmatch(text)
 	if len(m) > 1 {
-		if m[3] == "+" {
-			return 99
-		}
-		if m[4] != "" {
-			n, err := strconv.ParseFloat(m[4], 64)
-			if err == nil {
-				return n
-			}
-		}
 		n, err := strconv.ParseFloat(m[1], 64)
 		if err == nil {
 			return n
