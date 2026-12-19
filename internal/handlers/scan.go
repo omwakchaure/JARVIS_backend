@@ -72,7 +72,8 @@ func (h Handler) scanCompany(ctx context.Context, co companyRef) ScanResult {
 		return res
 	}
 	defer stmt.Close()
-	sourceName := src.Provider + ":" + strings.ToLower(src.Token)
+	// The provider and external posting ID are the stable de-duplication key.
+	sourceName := src.Provider
 	for _, j := range jobs {
 		if j.ExternalID == "" || j.Title == "" {
 			continue

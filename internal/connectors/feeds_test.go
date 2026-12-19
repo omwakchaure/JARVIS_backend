@@ -2,22 +2,6 @@ package connectors
 
 import "testing"
 
-func TestDetectMoreBoards(t *testing.T) {
-	cases := map[string]Source{
-		"https://apply.workable.com/huggingface/":                       {"workable", "huggingface"},
-		"https://apply.workable.com/api/v1/widget/accounts/huggingface": {"workable", "huggingface"},
-		"https://acme.workable.com":                                     {"workable", "acme"},
-		"https://tellent.recruitee.com/o/gtm-engineer":                  {"recruitee", "tellent"},
-		"acme.breezy.hr/p/123":                                          {"breezy", "acme"},
-	}
-	for in, want := range cases {
-		got, err := Detect(in)
-		if err != nil || got != want {
-			t.Errorf("Detect(%q) = %v, %v; want %v", in, got, err, want)
-		}
-	}
-}
-
 func TestMatcher(t *testing.T) {
 	p := func(title, loc, desc string, remote bool, tags ...string) Posting {
 		return Posting{Job: Job{Title: title, Location: loc, Description: desc}, Remote: remote, Tags: tags}

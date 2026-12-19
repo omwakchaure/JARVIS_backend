@@ -1,6 +1,5 @@
 // Package connectors pulls open roles from public job APIs:
-//   - company job boards (ATS) — Greenhouse, Lever, Ashby, SmartRecruiters, Workable,
-//     Recruitee and Breezy — all public and key-free (this file + ats_more.go);
+//   - company job boards (ATS) — Greenhouse (public and key-free);
 //   - keyword job feeds — Remotive, Arbeitnow, Remote OK, Jobicy, Himalayas (no key) and
 //     Adzuna, Jooble, JSearch (LinkedIn/Naukri/Indeed via Google Jobs), Findwork (free keys) — see feeds.go.
 package connectors
@@ -17,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -33,14 +31,14 @@ type Job struct {
 }
 
 type Source struct {
-	Provider string `json:"provider"` // greenhouse | lever | lever-eu | ashby | smartrecruiters | workable | recruitee | breezy
+	Provider string `json:"provider"` // greenhouse
 	Token    string `json:"token"`
 }
 
-var ErrUnknownProvider = errors.New("careers URL is not a supported job board (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Breezy)")
+var ErrUnknownProvider = errors.New("careers URL is not a supported job board (Greenhouse)")
 
 // Providers lists the company job boards Detect understands.
-var Providers = []string{"greenhouse", "lever", "ashby", "smartrecruiters", "workable", "recruitee", "breezy"}
+var Providers = []string{"greenhouse"}
 
 // Detect works out the ATS provider and board token from a careers page URL.
 func Detect(careersURL string) (Source, error) {
@@ -62,7 +60,7 @@ func Detect(careersURL string) (Source, error) {
 		first = parts[0]
 	}
 	switch {
-	case strings.HasSuffix(host, "greenhouse.io"):
+	case host == "boards.greenhouse.io" || host == "job-boards.greenhouse.io" || host == "boards-api.greenhouse.io":
 		if t := u.Query().Get("for"); t != "" { // boards.greenhouse.io/embed/job_board?for=x
 			return Source{"greenhouse", t}, nil
 		}
@@ -72,34 +70,6 @@ func Detect(careersURL string) (Source, error) {
 		if first != "" && first != "embed" {
 			return Source{"greenhouse", first}, nil
 		}
-	case strings.HasSuffix(host, "lever.co"):
-		if first != "" {
-			if strings.Contains(host, ".eu.") {
-				return Source{"lever-eu", first}, nil
-			}
-			return Source{"lever", first}, nil
-		}
-	case strings.HasSuffix(host, "ashbyhq.com"):
-		if first != "" {
-			return Source{"ashby", first}, nil
-		}
-	case strings.HasSuffix(host, "smartrecruiters.com"):
-		if first != "" {
-			return Source{"smartrecruiters", first}, nil
-		}
-	case host == "apply.workable.com" || host == "jobs.workable.com":
-		if first == "api" && len(parts) >= 5 { // apply.workable.com/api/v1/widget/accounts/<sub>
-			return Source{"workable", parts[4]}, nil
-		}
-		if first != "" && first != "j" {
-			return Source{"workable", first}, nil
-		}
-	case strings.HasSuffix(host, ".workable.com"):
-		return Source{"workable", subdomain(host, ".workable.com")}, nil
-	case strings.HasSuffix(host, ".recruitee.com"):
-		return Source{"recruitee", subdomain(host, ".recruitee.com")}, nil
-	case strings.HasSuffix(host, ".breezy.hr"):
-		return Source{"breezy", subdomain(host, ".breezy.hr")}, nil
 	}
 	return Source{}, ErrUnknownProvider
 }
@@ -113,28 +83,10 @@ func NewFetcher(keys Keys) *Fetcher {
 	return &Fetcher{HTTP: &http.Client{Timeout: 30 * time.Second}, Keys: keys}
 }
 
-func subdomain(host, suffix string) string {
-	return strings.TrimPrefix(strings.TrimSuffix(host, suffix), "www.")
-}
-
 func (f *Fetcher) Fetch(ctx context.Context, src Source) ([]Job, error) {
 	switch src.Provider {
 	case "greenhouse":
 		return f.greenhouse(ctx, src.Token)
-	case "lever":
-		return f.lever(ctx, "https://api.lever.co", src.Token)
-	case "lever-eu":
-		return f.lever(ctx, "https://api.eu.lever.co", src.Token)
-	case "ashby":
-		return f.ashby(ctx, src.Token)
-	case "smartrecruiters":
-		return f.smartrecruiters(ctx, src.Token)
-	case "workable":
-		return f.workable(ctx, src.Token)
-	case "recruitee":
-		return f.recruitee(ctx, src.Token)
-	case "breezy":
-		return f.breezy(ctx, src.Token)
 	}
 	return nil, ErrUnknownProvider
 }
@@ -205,147 +157,14 @@ func networkError(err error) error {
 	return errors.New("couldn't connect — check your internet and try again")
 }
 
-func (f *Fetcher) greenhouse(ctx context.Context, token string) ([]Job, error) {
-	var payload struct {
-		Jobs []struct {
-			ID          int64  `json:"id"`
-			Title       string `json:"title"`
-			AbsoluteURL string `json:"absolute_url"`
-			UpdatedAt   string `json:"updated_at"`
-			FirstPub    string `json:"first_published"`
-			Content     string `json:"content"`
-			Location    struct {
-				Name string `json:"name"`
-			} `json:"location"`
-		} `json:"jobs"`
-	}
-	if err := f.getJSON(ctx, "https://boards-api.greenhouse.io/v1/boards/"+url.PathEscape(token)+"/jobs?content=true", &payload); err != nil {
-		return nil, err
-	}
-	jobs := make([]Job, 0, len(payload.Jobs))
-	for _, j := range payload.Jobs {
-		posted := parseTime(j.FirstPub)
-		if posted == nil {
-			posted = parseTime(j.UpdatedAt)
+func joinNonEmpty(sep string, parts ...string) string {
+	clean := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			clean = append(clean, part)
 		}
-		jobs = append(jobs, Job{
-			ExternalID: strconv.FormatInt(j.ID, 10), Title: j.Title, Location: j.Location.Name,
-			Description: StripHTML(html.UnescapeString(j.Content)), URL: j.AbsoluteURL, PostedAt: posted,
-		})
 	}
-	return jobs, nil
-}
-
-func (f *Fetcher) lever(ctx context.Context, base, site string) ([]Job, error) {
-	var payload []struct {
-		ID               string `json:"id"`
-		Text             string `json:"text"`
-		HostedURL        string `json:"hostedUrl"`
-		CreatedAt        int64  `json:"createdAt"`
-		DescriptionPlain string `json:"descriptionPlain"`
-		AdditionalPlain  string `json:"additionalPlain"`
-		Lists            []struct {
-			Text    string `json:"text"`
-			Content string `json:"content"`
-		} `json:"lists"`
-		Categories struct {
-			Location   string `json:"location"`
-			Commitment string `json:"commitment"`
-		} `json:"categories"`
-		WorkplaceType string `json:"workplaceType"`
-	}
-	if err := f.getJSON(ctx, base+"/v0/postings/"+url.PathEscape(site)+"?mode=json", &payload); err != nil {
-		return nil, err
-	}
-	jobs := make([]Job, 0, len(payload))
-	for _, j := range payload {
-		desc := j.DescriptionPlain
-		for _, l := range j.Lists {
-			desc += "\n\n" + l.Text + "\n" + StripHTML(l.Content)
-		}
-		desc += "\n\n" + j.AdditionalPlain
-		var posted *time.Time
-		if j.CreatedAt > 0 {
-			t := time.UnixMilli(j.CreatedAt).UTC()
-			posted = &t
-		}
-		loc := j.Categories.Location
-		if j.WorkplaceType == "remote" && !strings.Contains(strings.ToLower(loc), "remote") {
-			loc = strings.TrimSpace(loc + " (Remote)")
-		}
-		jobs = append(jobs, Job{
-			ExternalID: j.ID, Title: j.Text, Location: loc, EmploymentType: j.Categories.Commitment,
-			Description: strings.TrimSpace(desc), URL: j.HostedURL, PostedAt: posted,
-		})
-	}
-	return jobs, nil
-}
-
-func (f *Fetcher) ashby(ctx context.Context, org string) ([]Job, error) {
-	var payload struct {
-		Jobs []struct {
-			ID               string `json:"id"`
-			Title            string `json:"title"`
-			Location         string `json:"location"`
-			EmploymentType   string `json:"employmentType"`
-			JobURL           string `json:"jobUrl"`
-			PublishedAt      string `json:"publishedAt"`
-			DescriptionPlain string `json:"descriptionPlain"`
-			IsRemote         bool   `json:"isRemote"`
-			IsListed         *bool  `json:"isListed"`
-		} `json:"jobs"`
-	}
-	if err := f.getJSON(ctx, "https://api.ashbyhq.com/posting-api/job-board/"+url.PathEscape(org), &payload); err != nil {
-		return nil, err
-	}
-	jobs := make([]Job, 0, len(payload.Jobs))
-	for _, j := range payload.Jobs {
-		if j.IsListed != nil && !*j.IsListed {
-			continue
-		}
-		loc := j.Location
-		if j.IsRemote && !strings.Contains(strings.ToLower(loc), "remote") {
-			loc = strings.TrimSpace(loc + " (Remote)")
-		}
-		jobs = append(jobs, Job{
-			ExternalID: j.ID, Title: j.Title, Location: loc, EmploymentType: j.EmploymentType,
-			Description: j.DescriptionPlain, URL: j.JobURL, PostedAt: parseTime(j.PublishedAt),
-		})
-	}
-	return jobs, nil
-}
-
-func (f *Fetcher) smartrecruiters(ctx context.Context, company string) ([]Job, error) {
-	var payload struct {
-		Content []struct {
-			ID           string `json:"id"`
-			Name         string `json:"name"`
-			ReleasedDate string `json:"releasedDate"`
-			Location     struct {
-				City    string `json:"city"`
-				Country string `json:"country"`
-				Remote  bool   `json:"remote"`
-			} `json:"location"`
-			TypeOfEmployment struct {
-				Label string `json:"label"`
-			} `json:"typeOfEmployment"`
-		} `json:"content"`
-	}
-	if err := f.getJSON(ctx, "https://api.smartrecruiters.com/v1/companies/"+url.PathEscape(company)+"/postings?limit=100", &payload); err != nil {
-		return nil, err
-	}
-	jobs := make([]Job, 0, len(payload.Content))
-	for _, j := range payload.Content {
-		loc := strings.Trim(strings.Join([]string{j.Location.City, strings.ToUpper(j.Location.Country)}, ", "), ", ")
-		if j.Location.Remote {
-			loc = strings.TrimSpace(loc + " (Remote)")
-		}
-		jobs = append(jobs, Job{
-			ExternalID: j.ID, Title: j.Name, Location: loc, EmploymentType: j.TypeOfEmployment.Label,
-			URL: "https://jobs.smartrecruiters.com/" + url.PathEscape(company) + "/" + j.ID, PostedAt: parseTime(j.ReleasedDate),
-		})
-	}
-	return jobs, nil
+	return strings.Join(clean, sep)
 }
 
 func parseTime(v string) *time.Time {
