@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -143,17 +144,16 @@ func (f *Fetcher) getJSON(ctx context.Context, endpoint string, out any) error {
 }
 
 func (f *Fetcher) doJSON(ctx context.Context, method, endpoint string, body any, headers map[string]string, out any) error {
-	var reader io.Reader
+	var payload []byte
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
 			return err
 		}
-		reader = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return errors.New("invalid request URL")
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "jarvis-job-assistant/1.0")
@@ -164,8 +164,17 @@ func (f *Fetcher) doJSON(ctx context.Context, method, endpoint string, body any,
 		req.Header.Set(k, v)
 	}
 	resp, err := f.HTTP.Do(req)
+	for try := 1; err != nil && try <= 2 && ctx.Err() == nil; try++ { // slow or dropped connections
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(try) * 500 * time.Millisecond):
+		}
+		req.Body = io.NopCloser(bytes.NewReader(payload))
+		resp, err = f.HTTP.Do(req)
+	}
 	if err != nil {
-		return err
+		// Never return the raw error: it contains the full URL, which can include an API key.
+		return networkError(err)
 	}
 	defer resp.Body.Close()
 	switch {
@@ -178,7 +187,22 @@ func (f *Fetcher) doJSON(ctx context.Context, method, endpoint string, body any,
 	case resp.StatusCode >= 300:
 		return fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 50<<20)).Decode(out)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 50<<20)).Decode(out); err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) || errors.Is(err, context.DeadlineExceeded) {
+			return networkError(err)
+		}
+		return errors.New("sent a response JARVIS couldn't read")
+	}
+	return nil
+}
+
+func networkError(err error) error {
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return errors.New("took too long to respond — try again in a moment")
+	}
+	return errors.New("couldn't connect — check your internet and try again")
 }
 
 func (f *Fetcher) greenhouse(ctx context.Context, token string) ([]Job, error) {

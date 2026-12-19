@@ -117,6 +117,20 @@ func FindSkills(text string) map[string][]string {
 	return found
 }
 
+// SkillMentions counts how often each detected skill appears.
+func SkillMentions(text string) map[string]int {
+	out := map[string]int{}
+	for _, m := range matchers {
+		if m.Name == "Go" && !goContext(text) {
+			continue
+		}
+		if n := len(m.re.FindAllStringIndex(text, -1)); n > 0 {
+			out[m.Name] = n
+		}
+	}
+	return out
+}
+
 // "Go" is a common English word; require a technical neighbour or "Golang".
 var goTech = regexp.MustCompile(`(?i)golang|\bGo\b\s*(?:,|/|\(|lang|developer|engineer|backend|routines?|modules?)|(?:,|/)\s*Go\b`)
 

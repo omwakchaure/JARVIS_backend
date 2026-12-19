@@ -62,6 +62,7 @@ func New(h handlers.Handler, frontendOrigins []string) *gin.Engine {
 	api.POST("/resumes/:id/reanalyze", h.ReanalyzeResume)
 	api.POST("/resumes/:id/match", h.MatchResume)
 	api.GET("/resumes/:id/matches", h.ResumeJobMatches)
+	api.POST("/resumes/:id/find-jobs", h.FindJobsForResume)
 	api.POST("/resumes/:id/ai-review", h.AIReviewResume)
 	api.POST("/resumes/:id/cover-letter", h.CoverLetter)
 	return router

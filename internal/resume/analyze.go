@@ -92,7 +92,7 @@ var (
 	linkedinRe = regexp.MustCompile(`(?i)(?:https?://)?(?:[a-z]{2,3}\.)?linkedin\.com/in/[\w\-%]+/?`)
 	githubRe   = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?github\.com/[\w\-]+/?`)
 	urlRe      = regexp.MustCompile(`(?i)(?:https?://)?(?:www\.)?[a-z0-9\-]+\.(?:dev|io|me|com|app|site|tech|in|co)(?:/[\w\-./]*)?`)
-	bulletRe   = regexp.MustCompile(`^(?:[•●▪◦‣∙·\-\*–»➢✓]|\d{1,2}[.)])\s*`)
+	bulletRe   = regexp.MustCompile(`^(?:[•●▪◦‣∙·\x{F0B7}\x{F0A7}\x{F0D8}\-\*–»➢✓]|\d{1,2}[.)])\s*`)
 	numberRe   = regexp.MustCompile(`(?i)\d+(?:[.,]\d+)?\s*(?:%|x\b|k\b|m\b|\+|ms\b|s\b)|[$€£₹]\s?\d|\b\d{2,}\b|\b\d+\s+(?:users|customers|clients|engineers|people|services|teams|projects|countries|requests)`)
 	wordRe     = regexp.MustCompile(`[\pL\pN][\pL\pN'+#.\-]*`)
 	month      = `(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s*`
@@ -262,39 +262,52 @@ func findContact(text string) Contact {
 	return c
 }
 
-// estimateYears merges date ranges (e.g. "Jan 2020 – Present") into total years.
-func estimateYears(text string) float64 {
-	now := time.Now().Year()
-	type span struct{ start, end int }
+// monthRangeRe is rangeRe with the month names captured.
+var monthRangeRe = regexp.MustCompile(`(?i)(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s*|(\d{1,2})/)?((?:19|20)\d{2})\s*(?:-|–|—|to|until)\s*(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s*|(\d{1,2})/)?((?:19|20)\d{2}|present|current|now|today|date)`)
+
+func monthIndex(name, num string) int {
+	if name != "" {
+		return strings.Index("janfebmaraprmayjunjulaugsepoctnovdec", strings.ToLower(name)) / 3
+	}
+	if n, err := strconv.Atoi(num); err == nil && n >= 1 && n <= 12 {
+		return n - 1
+	}
+	return 0
+}
+
+// estimateYears merges date ranges (e.g. "Feb 2026 – Present") into total years, to one decimal.
+func estimateYears(text string) float64 { return estimateYearsAt(text, time.Now()) }
+
+func estimateYearsAt(text string, now time.Time) float64 {
+	type span struct{ start, end int } // in months
+	cur := now.Year()*12 + int(now.Month()) - 1
 	var spans []span
-	for _, m := range rangeRe.FindAllStringSubmatch(text, -1) {
-		start, _ := strconv.Atoi(m[1])
-		end, err := strconv.Atoi(m[2])
-		if err != nil {
-			end = now
+	for _, m := range monthRangeRe.FindAllStringSubmatch(text, -1) {
+		y, _ := strconv.Atoi(m[3])
+		sp := span{y*12 + monthIndex(m[1], m[2]), cur}
+		if ey, err := strconv.Atoi(m[6]); err == nil {
+			sp.end = min(ey*12+monthIndex(m[4], m[5]), cur)
 		}
-		if start < 1970 || end < start || end > now+1 || end-start > 45 {
+		if y < 1970 || sp.end < sp.start || sp.end-sp.start > 45*12 {
 			continue
 		}
-		spans = append(spans, span{start, end})
-	}
-	if len(spans) == 0 {
-		return 0
+		spans = append(spans, sp)
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
-	total, cur := 0, spans[0]
-	for _, s := range spans[1:] {
-		if s.start <= cur.end {
-			if s.end > cur.end {
-				cur.end = s.end
-			}
-			continue
+	total, until := 0, 0
+	for _, s := range spans {
+		if s.end > until {
+			total += s.end - max(s.start, until)
+			until = s.end
 		}
-		total += cur.end - cur.start
-		cur = s
 	}
-	total += cur.end - cur.start
-	return float64(total)
+	return math.Round(float64(total)/12*10) / 10
+}
+
+// ExperienceYears estimates total work experience from a resume's experience section.
+func ExperienceYears(text string) float64 {
+	sections := splitSections(strings.Split(Normalize(text), "\n"))
+	return estimateYears(sections["experience"])
 }
 
 func suggestType(skills map[string][]string) string {

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"jarvis/backend/internal/jobfit"
 )
 
 var jobStatuses = map[string]bool{"discovered": true, "interested": true, "applied": true, "ignored": true, "archived": true}
@@ -91,6 +93,9 @@ func (h Handler) ListJobs(c *gin.Context) {
 	}
 	if c.Query("remote") == "1" {
 		where = append(where, "(j.is_remote OR j.location ILIKE '%remote%')")
+	}
+	if c.Query("india") == "1" { // jobs you added yourself always show
+		where = append(where, "(j.location ~* "+arg(jobfit.IndiaPattern())+" AND j.location !~ '[+][0-9]+ more' OR j.salary ILIKE '%INR%' OR j.salary LIKE '%₹%' OR j.source_name = 'manual')")
 	}
 	switch src := strings.TrimSpace(c.Query("source")); src {
 	case "":

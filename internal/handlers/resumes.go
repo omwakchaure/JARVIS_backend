@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"jarvis/backend/internal/ai"
+	"jarvis/backend/internal/jobfit"
 	"jarvis/backend/internal/resume"
 )
 
@@ -402,18 +403,40 @@ func (h Handler) MatchResume(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": gin.H{"match": resume.MatchJob(*r.TextContent, text), "job": job}})
+	m := resume.MatchJob(*r.TextContent, text)
+	out := gin.H{"match": &m, "job": job}
+	if job != nil { // stored jobs get the same verdict here as in the ranked list
+		fit := jobfit.Evaluate(jobfit.NewProfile(*r.TextContent, r.ResumeType), fitJob(*job, text))
+		m.Score, m.Verdict = fit.Score, fit.Verdict
+		out["fit"] = fit
+	}
+	c.JSON(http.StatusOK, gin.H{"data": out})
 }
 
 type RankedJob struct {
 	Job
 	Score           int      `json:"score"`
 	SkillMatchScore int      `json:"skill_match_score"`
+	Verdict         string   `json:"verdict"`
+	Reasons         []string `json:"reasons"`
+	Concerns        []string `json:"concerns"`
 	MatchedSkills   []string `json:"matched_skills"`
 	MissingSkills   []string `json:"missing_skills"`
 }
 
-// ResumeJobMatches ranks stored jobs by fit for this resume.
+func fitJob(j Job, description string) jobfit.Job {
+	fj := jobfit.Job{Title: j.Title, Description: description, Location: j.Location, Salary: j.Salary}
+	if j.PostedAt != nil {
+		if t, err := time.Parse(time.RFC3339, *j.PostedAt); err == nil {
+			fj.PostedAt = &t
+		}
+	}
+	return fj
+}
+
+// ResumeJobMatches ranks stored jobs by fit for this resume and says how many were hidden and why.
+// Known mismatches (wrong role, too senior, not open to India, under 4 LPA, stale) are hidden; details a posting
+// leaves out are reported as concerns. ?strict=1 also hides postings that don't state salary, experience and email.
 func (h Handler) ResumeJobMatches(c *gin.Context) {
 	if !h.requireDB(c) {
 		return
@@ -426,7 +449,10 @@ func (h Handler) ResumeJobMatches(c *gin.Context) {
 	if !ok {
 		return
 	}
-	minSkillScore := clampInt(c.Query("min_skill_score"), 60, 0, 100)
+	minScore := clampInt(c.Query("min_score"), jobfit.MinScore, 0, 100)
+	strict := c.Query("strict") == "1"
+	profile := jobfit.NewProfile(*r.TextContent, r.ResumeType)
+	considered, hidden, seen := 0, map[string]int{}, map[string]bool{}
 	rows, err := h.DB.QueryContext(c.Request.Context(), "SELECT "+jobColumns+`, j.description FROM jobs j
 		WHERE j.status NOT IN ('ignored','archived') ORDER BY COALESCE(j.posted_at, j.created_at) DESC LIMIT 1000`)
 	if err != nil {
@@ -442,19 +468,47 @@ func (h Handler) ResumeJobMatches(c *gin.Context) {
 			serverError(c, err)
 			return
 		}
-		m := resume.MatchJob(*r.TextContent, j.Title+"\n"+desc)
-		if !meetsJobCriteria(j.Location, j.Salary, j.ContactEmail, j.Title+"\n"+desc, m.SkillScore, minSkillScore) {
+		considered++
+		fit := jobfit.Evaluate(profile, fitJob(j, desc))
+		pay, payKnown := minimumINRAnnualSalary(j.Salary)
+		if fit.Blocker == "" && payKnown && pay < minAnnualINR {
+			fit.Blocker = "salary"
+		}
+		if fit.Blocker == "" && fit.Score < minScore {
+			fit.Blocker = "weak"
+		}
+		skillScore := resume.MatchJob(*r.TextContent, j.Title+"\n"+desc).SkillScore
+		if fit.Blocker == "" && strict && !meetsJobCriteria(j.Location, j.Salary, j.ContactEmail, j.Title+"\n"+desc, skillScore, 60) {
+			fit.Blocker = "unconfirmed"
+		}
+		// Agencies repost one role under several company names; show it once.
+		if body := truncate(desc, 300); fit.Blocker == "" && len(body) >= 200 {
+			key := dedupKey(j.Title, "") + body
+			if seen[key] {
+				fit.Blocker = "duplicate"
+			}
+			seen[key] = true
+		}
+		if fit.Blocker != "" {
+			hidden[fit.Blocker]++
 			continue
 		}
-		ranked = append(ranked, RankedJob{Job: j, Score: m.Score, SkillMatchScore: m.SkillScore,
-			MatchedSkills: cap8(m.MatchedSkills), MissingSkills: cap8(m.MissingSkills)})
+		if strings.TrimSpace(j.Salary) == "" {
+			fit.Concerns = append(fit.Concerns, "Salary not stated")
+		}
+		ranked = append(ranked, RankedJob{Job: j, Score: fit.Score, SkillMatchScore: skillScore, Verdict: fit.Verdict,
+			Reasons: fit.Reasons, Concerns: fit.Concerns, MatchedSkills: cap8(fit.Matched), MissingSkills: cap8(fit.Missing)})
+	}
+	if err := rows.Err(); err != nil {
+		serverError(c, err)
+		return
 	}
 	sort.SliceStable(ranked, func(i, k int) bool { return ranked[i].Score > ranked[k].Score })
 	limit := clampInt(c.Query("limit"), 100, 1, 1000)
 	if len(ranked) > limit {
 		ranked = ranked[:limit]
 	}
-	c.JSON(http.StatusOK, gin.H{"data": ranked})
+	c.JSON(http.StatusOK, gin.H{"data": ranked, "summary": gin.H{"considered": considered, "hidden": hidden, "years": profile.Years}})
 }
 
 func cap8(s []string) []string {

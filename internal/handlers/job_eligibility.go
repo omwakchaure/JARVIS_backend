@@ -4,7 +4,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"jarvis/backend/internal/jobfit"
 )
+
+const minAnnualINR = 400000 // 4 LPA
 
 var inrSalaryRE = regexp.MustCompile(`(?i)(\x{20B9}|INR\s*)\s*([0-9][0-9,.]*)(?:\s*(?:-|to)\s*[0-9][0-9,.]*)?\s*(lpa|lakhs?|l|m|k)?`)
 var lpaSalaryRE = regexp.MustCompile(`(?i)([0-9][0-9,.]*)\s*(-\s*[0-9][0-9,.]*)?\s*(lpa|lakhs?|l)\b`)
@@ -17,21 +21,11 @@ func meetsJobCriteria(location, salary, email, jobText string, skillScore, minSk
 	if skillScore < minSkillScore || strings.TrimSpace(email) == "" {
 		return false
 	}
-	loc := strings.ToLower(location)
-	indiaPlaces := []string{"india", "bengaluru", "bangalore", "pune", "hyderabad", "mumbai", "delhi", "new delhi",
-		"chennai", "kolkata", "gurugram", "gurgaon", "noida", "ahmedabad", "jaipur", "indore", "kochi", "coimbatore", "lucknow"}
-	inIndia := strings.Contains(loc, "remote")
-	for _, place := range indiaPlaces {
-		if strings.Contains(loc, place) {
-			inIndia = true
-			break
-		}
-	}
-	if !inIndia {
-		return false
+	if reach := jobfit.ClassifyLocation(location, salary); reach != jobfit.ReachIndia && reach != jobfit.ReachWorldwide {
+		return false // "USA (Remote)" is not open to India
 	}
 	annual, ok := minimumINRAnnualSalary(salary)
-	if !ok || annual < 400000 {
+	if !ok || annual < minAnnualINR {
 		return false
 	}
 	return minimumRequiredExperienceYears(jobText) <= 1

@@ -39,8 +39,11 @@ func TestMatcher(t *testing.T) {
 		t.Error("all-generic query should match on title")
 	}
 	loc := newMatcher(Query{Keywords: "go", Location: "India"}, false)
-	if !loc.keep(p("Go dev", "Bengaluru, India", "", false)) || !loc.keep(p("Go dev", "Worldwide (Remote)", "", true)) {
-		t.Error("location India should keep Indian and worldwide-remote jobs")
+	if !loc.keep(p("Go dev", "Bengaluru, India", "", false)) || !loc.keep(p("Go dev", "Pune", "", false)) {
+		t.Error("location India should keep jobs in Indian cities")
+	}
+	if loc.keep(p("Go dev", "Worldwide (Remote)", "", true)) || loc.keep(p("Go dev", "India, Chad, Peru, Cuba, Fiji, Mali (Remote)", "", true)) {
+		t.Error("location India should drop worldwide jobs")
 	}
 	if loc.keep(p("Go dev", "Brazil (Remote)", "", true)) {
 		t.Error("a Brazil-only remote job should not match India")
@@ -85,5 +88,24 @@ func TestHelpers(t *testing.T) {
 		if got := publisherName(in); got != want {
 			t.Errorf("publisherName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestFullStackSearchDropsUnrelatedRoles(t *testing.T) {
+	m := newMatcher(Query{Keywords: "full stack developer", Location: "Pune"}, false)
+	job := func(title, loc, desc string) Posting {
+		return Posting{Job: Job{Title: title, Location: loc, Description: desc}, Remote: true}
+	}
+	if m.keep(job("Senior Accountant", "Worldwide (Remote)", "Full-time role. Our stack is NetSuite. Full stack of duties")) {
+		t.Error("accountant must not match")
+	}
+	if m.keep(job("Software Engineer", "Worldwide (Remote)", "Full-time. Modern stack.")) {
+		t.Error("separate words 'full' and 'stack' must not match")
+	}
+	if !m.keep(job("Software Engineer", "India (Remote)", "A full-stack role")) {
+		t.Error("remote-in-India software role mentioning full-stack should match a Pune search")
+	}
+	if got := shortLocation("Albania, Brazil, Chile, India, Peru, Spain (Remote)"); got != "India, Brazil, Chile +3 more (Remote)" {
+		t.Errorf("shortLocation = %q", got)
 	}
 }

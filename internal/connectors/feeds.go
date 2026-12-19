@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"jarvis/backend/internal/jobfit"
 )
 
 // Keys holds optional API keys for the keyed (free-tier) job feeds.
@@ -194,11 +196,18 @@ func shortLocation(loc string) string {
 	if len(parts) <= 4 {
 		return loc + suffix
 	}
+	for i, p := range parts { // never hide India behind "+27 more"
+		if i > 0 && jobfit.IsIndia(p) {
+			parts[0], parts[i] = parts[i], parts[0]
+			break
+		}
+	}
 	return fmt.Sprintf("%s +%d more%s", strings.TrimSpace(strings.Join(parts[:3], ",")), len(parts)-3, suffix)
 }
 
 type matcher struct {
 	core, generic []*regexp.Regexp
+	phrase        *regexp.Regexp // the core words next to each other: "full stack", "full-stack"
 	location      string
 	remoteOnly    bool
 	skipText      bool
@@ -221,6 +230,12 @@ func newMatcher(q Query, serverFiltered bool) matcher {
 			m.core = append(m.core, wordRe(tok))
 		}
 	}
+	if core := strings.Fields(strings.ToLower(coreKeywords(q.Keywords))); len(m.core) > 0 {
+		for i := range core {
+			core[i] = regexp.QuoteMeta(strings.Trim(core[i], ",;:()\"'"))
+		}
+		m.phrase = regexp.MustCompile(`(?:^|[^a-z0-9+#])` + strings.Join(core, `[\s\-/.]*`) + `(?:$|[^a-z0-9+#])`)
+	}
 	if serverFiltered {
 		m.location = ""
 	}
@@ -231,22 +246,39 @@ func (m matcher) keep(p Posting) bool {
 	if m.remoteOnly && !p.Remote && !remoteRe.MatchString(p.Location) {
 		return false
 	}
-	if m.location != "" && !strings.Contains(strings.ToLower(p.Location), m.location) &&
-		!(p.Remote && openToAnyone(strings.TrimSuffix(p.Location, " (Remote)"))) {
-		return false
+	if jobfit.IsIndia(m.location) {
+		// India searches return Indian jobs only, not "worldwide" remote ones. A remote job open to
+		// all of India suits a search for Pune; an on-site job in another city does not.
+		if jobfit.ClassifyLocation(p.Location, p.Salary) != jobfit.ReachIndia {
+			return false
+		}
+		if m.location != "india" && !p.Remote && !strings.Contains(strings.ToLower(p.Location), m.location) {
+			return false
+		}
+	} else if m.location != "" && !strings.Contains(strings.ToLower(p.Location), m.location) {
+		base := strings.TrimSuffix(p.Location, " (Remote)")
+		if !p.Remote || !openToAnyone(base) {
+			return false
+		}
 	}
 	if m.skipText {
 		return true
 	}
 	title := strings.ToLower(p.Title)
 	if len(m.core) > 0 {
-		text := title + " " + strings.ToLower(strings.Join(p.Tags, " ")) + " " + strings.ToLower(p.Description)
+		inTitle := true
 		for _, re := range m.core {
-			if !re.MatchString(text) {
-				return false
-			}
+			inTitle = inTitle && re.MatchString(title)
 		}
-		return true
+		if inTitle {
+			return true
+		}
+		// Otherwise it must be a software role that mentions the exact phrase. Without this, a Senior Accountant
+		// ("full-time", "our tech stack") passes a "full stack" search.
+		if jobfit.ClassifyTitle(p.Title) == jobfit.RoleOther {
+			return false
+		}
+		return m.phrase.MatchString(strings.ToLower(strings.Join(p.Tags, " , ") + " , " + p.Description))
 	}
 	if len(m.generic) == 0 {
 		return true
@@ -366,24 +398,42 @@ func (f *Fetcher) himalayas(ctx context.Context, q Query) ([]Posting, error) {
 	}
 	var all []hjob
 	kw := strings.TrimSpace(q.Keywords)
-	for page := 1; page <= 3; page++ {
-		var payload struct {
-			Jobs []hjob `json:"jobs"`
-		}
-		endpoint := "https://himalayas.app/jobs/api?limit=20"
-		if kw != "" {
-			endpoint = "https://himalayas.app/jobs/api/search?" + url.Values{"q": {kw}, "page": {strconv.Itoa(page)}}.Encode()
-		}
-		if err := f.getJSON(ctx, endpoint, &payload); err != nil {
-			if page > 1 {
-				break // keep what we already have
+	fetch := func(pages int, extra url.Values) error {
+		for page := 1; page <= pages; page++ {
+			var payload struct {
+				Jobs []hjob `json:"jobs"`
 			}
+			endpoint := "https://himalayas.app/jobs/api?limit=20"
+			if kw != "" {
+				v := url.Values{"q": {kw}, "page": {strconv.Itoa(page)}}
+				for k := range extra {
+					v.Set(k, extra.Get(k))
+				}
+				endpoint = "https://himalayas.app/jobs/api/search?" + v.Encode()
+			}
+			if err := f.getJSON(ctx, endpoint, &payload); err != nil {
+				if len(all) > 0 {
+					return nil // keep what we already have
+				}
+				return err
+			}
+			all = append(all, payload.Jobs...)
+			if len(payload.Jobs) < 20 || kw == "" {
+				return nil
+			}
+		}
+		return nil
+	}
+	filter := url.Values{}
+	if jobfit.IsIndia(q.Location) {
+		filter.Set("country", "India")
+		// Entry-level roles are easily buried under senior ones, so ask for them separately.
+		if err := fetch(2, url.Values{"country": {"India"}, "seniority": {"Entry-level"}}); err != nil {
 			return nil, err
 		}
-		all = append(all, payload.Jobs...)
-		if len(payload.Jobs) < 20 || kw == "" {
-			break
-		}
+	}
+	if err := fetch(3, filter); err != nil {
+		return nil, err
 	}
 	out := make([]Posting, 0, len(all))
 	for _, j := range all {
@@ -497,6 +547,9 @@ func (f *Fetcher) remoteok(ctx context.Context, q Query) ([]Posting, error) {
 }
 
 func (f *Fetcher) arbeitnow(ctx context.Context, q Query) ([]Posting, error) {
+	if jobfit.IsIndia(q.Location) {
+		return nil, nil // German job board: nothing to find
+	}
 	var out []Posting
 	for page := 1; page <= 3; page++ {
 		var payload struct {
