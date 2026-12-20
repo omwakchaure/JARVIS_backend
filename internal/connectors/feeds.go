@@ -19,19 +19,23 @@ import (
 
 // Keys holds optional API keys for the keyed (free-tier) job feeds.
 type Keys struct {
-	Country      string // two-letter country code used by Adzuna and JSearch (default "in")
-	AdzunaAppID  string
-	AdzunaAppKey string
-	JoobleKey    string
-	RapidAPIKey  string // JSearch on RapidAPI — Google for Jobs: LinkedIn, Naukri, Indeed, Glassdoor…
-	FindworkKey  string
+	Country       string // two-letter country code used by Adzuna and JSearch (default "in")
+	AdzunaAppID   string
+	AdzunaAppKey  string
+	JoobleKey     string
+	JSearchAPIKey string // OpenWeb Ninja JSearch API key
+	RapidAPIKey   string // legacy RapidAPI key
+	FindworkKey   string
 }
 
 // Query is a keyword job search across feeds.
 type Query struct {
-	Keywords   string `json:"keywords"`
-	Location   string `json:"location"`
-	RemoteOnly bool   `json:"remote_only"`
+	Keywords        string `json:"keywords"`
+	Location        string `json:"location"`
+	RemoteOnly      bool   `json:"remote_only"`
+	DatePosted      string `json:"date_posted"`
+	JobRequirements string `json:"job_requirements"`
+	NumPages        int    `json:"num_pages"`
 }
 
 // Posting is a job from a keyword feed (it carries its own company name).
@@ -64,7 +68,7 @@ type feed struct {
 	filtered bool // the API already filters by keywords and location server-side
 }
 
-const maxPerFeed = 150
+const maxPerFeed = 200
 
 var ErrFeedDisabled = errors.New("this source needs an API key — add it to backend/.env")
 
@@ -79,10 +83,10 @@ var feeds = []feed{
 		search: (*Fetcher).remoteok},
 	{info: FeedInfo{ID: "arbeitnow", Label: "Arbeitnow", Site: "https://www.arbeitnow.com", Coverage: "Europe (mostly Germany), visa-sponsored roles", Free: "Free · no key"},
 		search: (*Fetcher).arbeitnow},
-	{info: FeedInfo{ID: "jsearch", Label: "JSearch (LinkedIn · Naukri · Indeed)", Site: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch",
-		Coverage: "Google for Jobs — LinkedIn, Naukri, Indeed, Glassdoor, company sites", Free: "Free tier · 200 req/month",
-		NeedsKey: true, KeyEnv: []string{"RAPIDAPI_KEY"}, SignupURL: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch/pricing"},
-		enabled: func(k Keys) bool { return k.RapidAPIKey != "" }, search: (*Fetcher).jsearch, filtered: true},
+	{info: FeedInfo{ID: "jsearch", Label: "JSearch (LinkedIn · Naukri · Indeed)", Site: "https://www.openwebninja.com/api/jsearch",
+		Coverage: "Google for Jobs — LinkedIn, Naukri, Indeed, Glassdoor, company sites", Free: "OpenWeb Ninja plan",
+		NeedsKey: true, KeyEnv: []string{"JSEARCH_API_KEY"}, SignupURL: "https://app.openwebninja.com/api/jsearch/overview"},
+		enabled: func(k Keys) bool { return k.JSearchAPIKey != "" }, search: (*Fetcher).jsearch, filtered: true},
 	{info: FeedInfo{ID: "adzuna", Label: "Adzuna", Site: "https://www.adzuna.in", Coverage: "Aggregator for India, UK, US, EU and more", Free: "Free key",
 		NeedsKey: true, KeyEnv: []string{"ADZUNA_APP_ID", "ADZUNA_APP_KEY"}, SignupURL: "https://developer.adzuna.com/signup"},
 		enabled: func(k Keys) bool { return k.AdzunaAppID != "" && k.AdzunaAppKey != "" }, search: (*Fetcher).adzuna, filtered: true},
@@ -712,41 +716,57 @@ func (f *Fetcher) jooble(ctx context.Context, q Query) ([]Posting, error) {
 func (f *Fetcher) jsearch(ctx context.Context, q Query) ([]Posting, error) {
 	var payload struct {
 		Status string `json:"status"`
-		Data   []struct {
-			ID          string   `json:"job_id"`
-			Title       string   `json:"job_title"`
-			Employer    string   `json:"employer_name"`
-			Publisher   string   `json:"job_publisher"`
-			Employment  string   `json:"job_employment_type"`
-			ApplyLink   string   `json:"job_apply_link"`
-			Description string   `json:"job_description"`
-			IsRemote    bool     `json:"job_is_remote"`
-			PostedAt    string   `json:"job_posted_at_datetime_utc"`
-			PostedTS    int64    `json:"job_posted_at_timestamp"`
-			Location    string   `json:"job_location"`
-			City        string   `json:"job_city"`
-			State       string   `json:"job_state"`
-			Country     string   `json:"job_country"`
-			MinSalary   *float64 `json:"job_min_salary"`
-			MaxSalary   *float64 `json:"job_max_salary"`
-			SalaryCur   string   `json:"job_salary_currency"`
-			SalaryPer   string   `json:"job_salary_period"`
+		Data   struct {
+			Jobs []struct {
+				ID          string   `json:"job_id"`
+				Title       string   `json:"job_title"`
+				Employer    string   `json:"employer_name"`
+				Publisher   string   `json:"job_publisher"`
+				Employment  string   `json:"job_employment_type"`
+				ApplyLink   string   `json:"job_apply_link"`
+				Description string   `json:"job_description"`
+				IsRemote    bool     `json:"job_is_remote"`
+				PostedAt    string   `json:"job_posted_at_datetime_utc"`
+				PostedTS    int64    `json:"job_posted_at_timestamp"`
+				Location    string   `json:"job_location"`
+				City        string   `json:"job_city"`
+				State       string   `json:"job_state"`
+				Country     string   `json:"job_country"`
+				MinSalary   *float64 `json:"job_min_salary"`
+				MaxSalary   *float64 `json:"job_max_salary"`
+				SalaryCur   string   `json:"job_salary_currency"`
+				SalaryPer   string   `json:"job_salary_period"`
+			} `json:"jobs"`
 		} `json:"data"`
 	}
 	query := strings.TrimSpace(q.Keywords)
 	if loc := strings.TrimSpace(q.Location); loc != "" {
 		query += " in " + loc
 	}
-	v := url.Values{"query": {query}, "page": {"1"}, "num_pages": {"2"}, "date_posted": {"month"}, "country": {f.Keys.country()}}
+	pages := q.NumPages
+	if pages < 1 {
+		pages = 1
+	}
+	if pages > 20 {
+		pages = 20
+	}
+	datePosted := q.DatePosted
+	if datePosted == "" {
+		datePosted = "all"
+	}
+	v := url.Values{"query": {query}, "num_pages": {strconv.Itoa(pages)}, "date_posted": {datePosted}, "country": {f.Keys.country()}}
+	if q.JobRequirements != "" {
+		v.Set("job_requirements", q.JobRequirements)
+	}
 	if q.RemoteOnly {
 		v.Set("work_from_home", "true")
 	}
-	headers := map[string]string{"X-RapidAPI-Key": f.Keys.RapidAPIKey, "X-RapidAPI-Host": "jsearch.p.rapidapi.com"}
-	if err := f.doJSON(ctx, http.MethodGet, "https://jsearch.p.rapidapi.com/search?"+v.Encode(), nil, headers, &payload); err != nil {
+	headers := map[string]string{"x-api-key": f.Keys.JSearchAPIKey}
+	if err := f.doJSON(ctx, http.MethodGet, "https://api.openwebninja.com/jsearch/search-v2?"+v.Encode(), nil, headers, &payload); err != nil {
 		return nil, err
 	}
-	out := make([]Posting, 0, len(payload.Data))
-	for _, j := range payload.Data {
+	out := make([]Posting, 0, len(payload.Data.Jobs))
+	for _, j := range payload.Data.Jobs {
 		loc := j.Location
 		if loc == "" {
 			loc = joinNonEmpty(", ", j.City, j.State, j.Country)

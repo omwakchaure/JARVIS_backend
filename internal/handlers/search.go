@@ -48,10 +48,13 @@ func (h Handler) Sources(c *gin.Context) {
 }
 
 type searchInput struct {
-	Keywords   string   `json:"keywords"`
-	Location   string   `json:"location"`
-	RemoteOnly bool     `json:"remote_only"`
-	Sources    []string `json:"sources"`
+	Keywords        string   `json:"keywords"`
+	Location        string   `json:"location"`
+	RemoteOnly      bool     `json:"remote_only"`
+	Sources         []string `json:"sources"`
+	DatePosted      string   `json:"date_posted"`
+	JobRequirements string   `json:"job_requirements"`
+	NumPages        int      `json:"num_pages"`
 }
 
 func (in *searchInput) normalize() error {
@@ -69,6 +72,29 @@ func (in *searchInput) normalize() error {
 		}
 	}
 	in.Sources = clean
+	if in.DatePosted == "" {
+		in.DatePosted = "all"
+	}
+	switch in.DatePosted {
+	case "all", "today", "3days", "week", "month":
+	default:
+		return errors.New("date_posted must be all, today, 3days, week, or month")
+	}
+	if in.NumPages == 0 {
+		in.NumPages = 1
+	}
+	if in.NumPages < 1 || in.NumPages > 20 {
+		return errors.New("num_pages must be between 1 and 20")
+	}
+	if in.JobRequirements != "" {
+		for _, requirement := range strings.Split(in.JobRequirements, ",") {
+			switch strings.TrimSpace(requirement) {
+			case "under_3_years_experience", "more_than_3_years_experience", "no_experience", "no_degree":
+			default:
+				return errors.New("invalid job requirement")
+			}
+		}
+	}
 	return nil
 }
 
@@ -97,7 +123,7 @@ func (h Handler) Search(c *gin.Context) {
 		badRequest(c, err.Error())
 		return
 	}
-	q := connectors.Query{Keywords: in.Keywords, Location: in.Location, RemoteOnly: in.RemoteOnly}
+	q := connectors.Query{Keywords: in.Keywords, Location: in.Location, RemoteOnly: in.RemoteOnly, DatePosted: in.DatePosted, JobRequirements: in.JobRequirements, NumPages: in.NumPages}
 	out := h.runSearch(c.Request.Context(), q, in.Sources, nil)
 	jobs, err := h.jobsByIDs(c.Request.Context(), out.jobIDs, 300)
 	if err != nil {
@@ -328,17 +354,20 @@ func (h Handler) jobsByIDs(ctx context.Context, ids []int64, limit int) ([]Job, 
 // ---------------------------------------------------------------- saved searches
 
 type SavedSearch struct {
-	ID         int64    `json:"id"`
-	Name       string   `json:"name"`
-	Keywords   string   `json:"keywords"`
-	Location   string   `json:"location"`
-	RemoteOnly bool     `json:"remote_only"`
-	Sources    []string `json:"sources"`
-	AutoRun    bool     `json:"auto_run"`
-	LastRunAt  *string  `json:"last_run_at"`
-	LastFound  int      `json:"last_found"`
-	LastNew    int      `json:"last_new"`
-	CreatedAt  string   `json:"created_at"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	Keywords        string   `json:"keywords"`
+	Location        string   `json:"location"`
+	RemoteOnly      bool     `json:"remote_only"`
+	Sources         []string `json:"sources"`
+	DatePosted      string   `json:"date_posted"`
+	JobRequirements string   `json:"job_requirements"`
+	NumPages        int      `json:"num_pages"`
+	AutoRun         bool     `json:"auto_run"`
+	LastRunAt       *string  `json:"last_run_at"`
+	LastFound       int      `json:"last_found"`
+	LastNew         int      `json:"last_new"`
+	CreatedAt       string   `json:"created_at"`
 }
 
 const savedSearchColumns = `id, name, keywords, location, remote_only, sources, auto_run, last_run_at, last_found, last_new, created_at`

@@ -55,7 +55,7 @@ func main() {
 
 	fetcher := connectors.NewFetcher(connectors.Keys{
 		Country: cfg.JobCountry, AdzunaAppID: cfg.AdzunaAppID, AdzunaAppKey: cfg.AdzunaAppKey,
-		JoobleKey: cfg.JoobleAPIKey, RapidAPIKey: cfg.RapidAPIKey, FindworkKey: cfg.FindworkKey,
+		JoobleKey: cfg.JoobleAPIKey, JSearchAPIKey: cfg.JSearchAPIKey, FindworkKey: cfg.FindworkKey,
 	})
 	var enabled []string
 	for _, f := range fetcher.Feeds() {

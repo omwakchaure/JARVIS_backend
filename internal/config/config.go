@@ -29,7 +29,8 @@ type Config struct {
 	AdzunaAppID   string
 	AdzunaAppKey  string
 	JoobleAPIKey  string
-	RapidAPIKey   string // JSearch: LinkedIn, Naukri, Indeed… via Google for Jobs
+	JSearchAPIKey string // OpenWeb Ninja JSearch API key
+	RapidAPIKey   string // legacy RapidAPI key
 	FindworkKey   string
 	AutoScanHours int // >0: re-scan companies + saved searches every N hours
 }
@@ -58,6 +59,7 @@ func Load() Config {
 		AdzunaAppID:     os.Getenv("ADZUNA_APP_ID"),
 		AdzunaAppKey:    os.Getenv("ADZUNA_APP_KEY"),
 		JoobleAPIKey:    os.Getenv("JOOBLE_API_KEY"),
+		JSearchAPIKey:   os.Getenv("JSEARCH_API_KEY"),
 		RapidAPIKey:     os.Getenv("RAPIDAPI_KEY"),
 		FindworkKey:     os.Getenv("FINDWORK_API_KEY"),
 		AutoScanHours:   autoHours,
