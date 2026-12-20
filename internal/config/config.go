@@ -24,6 +24,10 @@ type Config struct {
 	AIAPIKey  string
 	AIModel   string
 
+	MailAPIURL string
+	MailAPIKey string
+	MailFrom   string
+
 	// Optional keys for keyword job feeds (all have free tiers). Key-free feeds always work.
 	JobCountry    string // two-letter country for Adzuna / JSearch, default "in"
 	AdzunaAppID   string
@@ -55,6 +59,9 @@ func Load() Config {
 		AIBaseURL:       strings.TrimRight(os.Getenv("AI_BASE_URL"), "/"),
 		AIAPIKey:        os.Getenv("AI_API_KEY"),
 		AIModel:         os.Getenv("AI_MODEL"),
+		MailAPIURL:      strings.TrimRight(os.Getenv("MAIL_API_URL"), "/"),
+		MailAPIKey:      os.Getenv("MAIL_API_KEY"),
+		MailFrom:        os.Getenv("MAIL_FROM"),
 		JobCountry:      get("JOB_SEARCH_COUNTRY", "in"),
 		AdzunaAppID:     os.Getenv("ADZUNA_APP_ID"),
 		AdzunaAppKey:    os.Getenv("ADZUNA_APP_KEY"),

@@ -66,7 +66,8 @@ func main() {
 	}
 	log.Printf("job feeds enabled: %s", strings.Join(enabled, ", "))
 
-	h := handlers.Handler{DB: db, Store: store, AI: aiClient, Fetcher: fetcher, MaxUploadSize: cfg.MaxUploadSize}
+	h := handlers.Handler{DB: db, Store: store, AI: aiClient, Fetcher: fetcher, MaxUploadSize: cfg.MaxUploadSize,
+		MailAPIURL: cfg.MailAPIURL, MailAPIKey: cfg.MailAPIKey, MailFrom: cfg.MailFrom}
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           server.New(h, cfg.FrontendOrigins),

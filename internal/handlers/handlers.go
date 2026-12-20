@@ -23,6 +23,9 @@ type Handler struct {
 	AI            *ai.Client
 	Fetcher       *connectors.Fetcher
 	MaxUploadSize int64
+	MailAPIURL    string
+	MailAPIKey    string
+	MailFrom      string
 }
 
 func (h Handler) Health(c *gin.Context) {
