@@ -255,16 +255,20 @@ func (h Handler) storePostings(ctx context.Context, ids []string, postings [][]c
 		return nil
 	}
 	// Jobs already stored from a *different* source (e.g. the company's own board) are not re-added.
-	type ref struct{ source, ext string }
+	type ref struct {
+		source, ext string
+		id          int64
+	}
 	existing := map[string]ref{}
-	rows, err := h.DB.QueryContext(ctx, `SELECT title, company_name, source_name, COALESCE(external_id, '') FROM jobs WHERE lower(title) = ANY($1)`, titles)
+	rows, err := h.DB.QueryContext(ctx, `SELECT id, title, company_name, source_name, COALESCE(external_id, '') FROM jobs WHERE lower(title) = ANY($1)`, titles)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
+		var id int64
 		var t, co, src, ext string
-		if err := rows.Scan(&t, &co, &src, &ext); err == nil {
-			existing[dedupKey(t, co)] = ref{src, ext}
+		if err := rows.Scan(&id, &t, &co, &src, &ext); err == nil {
+			existing[dedupKey(t, co)] = ref{source: src, ext: ext, id: id}
 		}
 	}
 	rows.Close()
@@ -296,6 +300,7 @@ func (h Handler) storePostings(ctx context.Context, ids []string, postings [][]c
 		for _, p := range ps {
 			if r, ok := existing[dedupKey(p.Title, p.Company)]; ok && (r.source != source || r.ext != p.ExternalID) {
 				results[i].Duplicates++
+				out.jobIDs = append(out.jobIDs, r.id)
 				continue
 			}
 			company := strings.TrimSpace(p.Company)

@@ -36,6 +36,7 @@ type Query struct {
 	DatePosted      string `json:"date_posted"`
 	JobRequirements string `json:"job_requirements"`
 	NumPages        int    `json:"num_pages"`
+	Cursor          string `json:"cursor"`
 }
 
 // Posting is a job from a keyword feed (it carries its own company name).
@@ -73,29 +74,12 @@ const maxPerFeed = 200
 var ErrFeedDisabled = errors.New("this source needs an API key — add it to backend/.env")
 
 var feeds = []feed{
-	{info: FeedInfo{ID: "remotive", Label: "Remotive", Site: "https://remotive.com", Coverage: "Remote tech jobs worldwide", Free: "Free · no key"},
-		search: (*Fetcher).remotive},
-	{info: FeedInfo{ID: "himalayas", Label: "Himalayas", Site: "https://himalayas.app", Coverage: "Remote jobs, salaries, many in India/APAC", Free: "Free · no key"},
-		search: (*Fetcher).himalayas},
-	{info: FeedInfo{ID: "jobicy", Label: "Jobicy", Site: "https://jobicy.com", Coverage: "Remote jobs worldwide", Free: "Free · no key"},
-		search: (*Fetcher).jobicy},
-	{info: FeedInfo{ID: "remoteok", Label: "Remote OK", Site: "https://remoteok.com", Coverage: "Latest remote jobs (≈100 newest)", Free: "Free · no key"},
-		search: (*Fetcher).remoteok},
-	{info: FeedInfo{ID: "arbeitnow", Label: "Arbeitnow", Site: "https://www.arbeitnow.com", Coverage: "Europe (mostly Germany), visa-sponsored roles", Free: "Free · no key"},
-		search: (*Fetcher).arbeitnow},
-	{info: FeedInfo{ID: "jsearch", Label: "JSearch (LinkedIn · Naukri · Indeed)", Site: "https://www.openwebninja.com/api/jsearch",
-		Coverage: "Google for Jobs — LinkedIn, Naukri, Indeed, Glassdoor, company sites", Free: "OpenWeb Ninja plan",
+	{info: FeedInfo{ID: "jsearch", Label: "JSearch", Site: "https://www.openwebninja.com/api/jsearch",
+		Coverage: "Google for Jobs ? LinkedIn, Naukri, Indeed, Glassdoor, company sites", Free: "Free tier ? 200 requests/month",
 		NeedsKey: true, KeyEnv: []string{"JSEARCH_API_KEY"}, SignupURL: "https://app.openwebninja.com/api/jsearch/overview"},
 		enabled: func(k Keys) bool { return k.JSearchAPIKey != "" }, search: (*Fetcher).jsearch, filtered: true},
-	{info: FeedInfo{ID: "adzuna", Label: "Adzuna", Site: "https://www.adzuna.in", Coverage: "Aggregator for India, UK, US, EU and more", Free: "Free key",
-		NeedsKey: true, KeyEnv: []string{"ADZUNA_APP_ID", "ADZUNA_APP_KEY"}, SignupURL: "https://developer.adzuna.com/signup"},
-		enabled: func(k Keys) bool { return k.AdzunaAppID != "" && k.AdzunaAppKey != "" }, search: (*Fetcher).adzuna, filtered: true},
-	{info: FeedInfo{ID: "jooble", Label: "Jooble", Site: "https://jooble.org", Coverage: "Aggregator, 60+ countries incl. India (shows the original site)", Free: "Free key",
-		NeedsKey: true, KeyEnv: []string{"JOOBLE_API_KEY"}, SignupURL: "https://jooble.org/api/about"},
-		enabled: func(k Keys) bool { return k.JoobleKey != "" }, search: (*Fetcher).jooble, filtered: true},
-	{info: FeedInfo{ID: "findwork", Label: "Findwork", Site: "https://findwork.dev", Coverage: "Developer jobs (HN, remote boards…)", Free: "Free key",
-		NeedsKey: true, KeyEnv: []string{"FINDWORK_API_KEY"}, SignupURL: "https://findwork.dev/developers/"},
-		enabled: func(k Keys) bool { return k.FindworkKey != "" }, search: (*Fetcher).findwork, filtered: true},
+	{info: FeedInfo{ID: "himalayas", Label: "Himalayas", Site: "https://himalayas.app", Coverage: "Remote jobs worldwide", Free: "Free ? no key"},
+		search: (*Fetcher).himalayas},
 }
 
 // Feeds lists every keyword feed and whether it can run with the configured keys.
@@ -755,6 +739,9 @@ func (f *Fetcher) jsearch(ctx context.Context, q Query) ([]Posting, error) {
 		datePosted = "all"
 	}
 	v := url.Values{"query": {query}, "num_pages": {strconv.Itoa(pages)}, "date_posted": {datePosted}, "country": {f.Keys.country()}}
+	if q.Cursor != "" {
+		v.Set("cursor", q.Cursor)
+	}
 	if q.JobRequirements != "" {
 		v.Set("job_requirements", q.JobRequirements)
 	}

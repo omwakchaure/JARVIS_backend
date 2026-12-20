@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/gin-gonic/gin"
 
@@ -83,6 +84,14 @@ func main() {
 	defer stopBg()
 	if cfg.AutoScanHours > 0 {
 		go h.AutoScan(bgCtx, time.Duration(cfg.AutoScanHours)*time.Hour)
+	}
+	if db != nil && cfg.JSearchAPIKey != "" {
+		location, err := time.LoadLocation("Asia/Kolkata")
+		if err != nil {
+			log.Printf("JSearch daily scheduler disabled: %v", err)
+		} else {
+			go h.AutoDailyJobFeedScan(bgCtx, location)
+		}
 	}
 
 	stop := make(chan os.Signal, 1)
