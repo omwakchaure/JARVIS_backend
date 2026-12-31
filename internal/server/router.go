@@ -39,6 +39,7 @@ func New(h handlers.Handler, frontendOrigins []string) *gin.Engine {
 	api.GET("/sources", h.Sources)
 	api.POST("/search", h.Search)
 	api.GET("/jsearch/daily", h.JSearchDailyMatches)
+	api.POST("/jsearch/daily/refresh", h.RefreshDailyJobFeeds)
 	api.GET("/searches", h.ListSavedSearches)
 	api.POST("/searches", h.CreateSavedSearch)
 	api.PATCH("/searches/:id", h.UpdateSavedSearch)

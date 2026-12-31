@@ -114,6 +114,28 @@ func (h Handler) runDailyJSearch(parent context.Context, location *time.Location
 	return nil
 }
 
+// RefreshDailyJobFeeds fetches the daily job feeds on demand.
+func (h Handler) RefreshDailyJobFeeds(c *gin.Context) {
+	if !h.requireDB(c) {
+		return
+	}
+	if h.Fetcher == nil {
+		serverError(c, fmt.Errorf("job feeds are unavailable"))
+		return
+	}
+	location, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		location = time.FixedZone("IST", 5*60*60+30*60)
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
+	defer cancel()
+	if err := h.runDailyJSearch(ctx, location); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
 type dailyResumeMatch struct {
 	ResumeID int64  `json:"resume_id"`
 	Name     string `json:"name"`
