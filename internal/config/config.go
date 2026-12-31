@@ -63,7 +63,7 @@ func Load() Config {
 		GmailClientID:     os.Getenv("GMAIL_CLIENT_ID"),
 		GmailClientSecret: os.Getenv("GMAIL_CLIENT_SECRET"),
 		GmailRefreshToken: os.Getenv("GMAIL_REFRESH_TOKEN"),
-		GmailUser:         get("GMAIL_USER", "omwakchaure1818@gmail.com"),
+		GmailUser:         os.Getenv("GMAIL_USER"),
 		JobCountry:        get("JOB_SEARCH_COUNTRY", "in"),
 		AdzunaAppID:       os.Getenv("ADZUNA_APP_ID"),
 		AdzunaAppKey:      os.Getenv("ADZUNA_APP_KEY"),

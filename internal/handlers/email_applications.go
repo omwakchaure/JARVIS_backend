@@ -1,27 +1,19 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
-	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/mail"
-	"net/textproto"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"jarvis/backend/internal/mailer"
 	"jarvis/backend/internal/resume"
 )
 
@@ -32,6 +24,7 @@ type emailApplicationInput struct {
 	JobDescription string `json:"job_description"`
 	Location       string `json:"location"`
 	ApplicationURL string `json:"application_url"`
+	EmailType      string `json:"email_type"`
 }
 
 type emailApplication struct {
@@ -42,6 +35,7 @@ type emailApplication struct {
 	JobDescription string     `json:"job_description"`
 	Location       string     `json:"location"`
 	ApplicationURL string     `json:"application_url"`
+	EmailType      string     `json:"email_type"`
 	ResumeID       *int64     `json:"resume_id"`
 	ResumeName     string     `json:"resume_name"`
 	ResumeFileName string     `json:"resume_file_name"`
@@ -58,7 +52,7 @@ func (h Handler) ListEmailApplications(c *gin.Context) {
 	if !h.requireDB(c) {
 		return
 	}
-	rows, err := h.DB.QueryContext(c.Request.Context(), `SELECT e.id,e.company_name,e.contact_email,e.job_title,e.job_description,e.location,e.application_url,
+	rows, err := h.DB.QueryContext(c.Request.Context(), `SELECT e.id,e.company_name,e.contact_email,e.job_title,e.job_description,e.location,e.application_url,e.email_type,
 		e.resume_id,COALESCE(r.name,''),COALESCE(r.original_filename,''),e.match_score,e.email_subject,e.email_body,e.status,e.provider_error,e.sent_at,e.created_at
 		FROM email_applications e LEFT JOIN resumes r ON r.id=e.resume_id ORDER BY e.created_at DESC LIMIT 500`)
 	if err != nil {
@@ -70,7 +64,7 @@ func (h Handler) ListEmailApplications(c *gin.Context) {
 	for rows.Next() {
 		var item emailApplication
 		var rid sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.CompanyName, &item.ContactEmail, &item.JobTitle, &item.JobDescription, &item.Location, &item.ApplicationURL,
+		if err := rows.Scan(&item.ID, &item.CompanyName, &item.ContactEmail, &item.JobTitle, &item.JobDescription, &item.Location, &item.ApplicationURL, &item.EmailType,
 			&rid, &item.ResumeName, &item.ResumeFileName, &item.MatchScore, &item.EmailSubject, &item.EmailBody, &item.Status, &item.ProviderError, &item.SentAt, &item.CreatedAt); err != nil {
 			serverError(c, err)
 			return
@@ -84,7 +78,12 @@ func (h Handler) ListEmailApplications(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": out, "mail_configured": gmailConfigured(h)})
+	provider := ""
+	configured := h.Mailer != nil && h.Mailer.Configured()
+	if h.Mailer != nil {
+		provider = h.Mailer.Name()
+	}
+	c.JSON(http.StatusOK, gin.H{"data": out, "mail_configured": configured, "sender_configured": configured, "sender_provider": provider})
 }
 
 func (h Handler) ImportEmailApplications(c *gin.Context) {
@@ -92,11 +91,17 @@ func (h Handler) ImportEmailApplications(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Jobs []emailApplicationInput `json:"jobs"`
+		Jobs      []emailApplicationInput `json:"jobs"`
+		ResumeID  int64                   `json:"resume_id"`
+		EmailType string                  `json:"email_type"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil || len(in.Jobs) == 0 || len(in.Jobs) > 500 {
 		badRequest(c, "provide a JSON jobs array with 1 to 500 entries")
 		return
+	}
+	defaultType := normalizeEmailType(in.EmailType)
+	if defaultType == "" {
+		defaultType = "application"
 	}
 	ctx := c.Request.Context()
 	resumes, err := h.DB.QueryContext(ctx, `SELECT id,name,original_filename,file_key,text_content FROM resumes WHERE text_content IS NOT NULL ORDER BY is_active DESC,updated_at DESC`)
@@ -135,8 +140,8 @@ func (h Handler) ImportEmailApplications(c *gin.Context) {
 		row.CompanyName = strings.TrimSpace(row.CompanyName)
 		row.ContactEmail = strings.TrimSpace(row.ContactEmail)
 		row.JobTitle = strings.TrimSpace(row.JobTitle)
-		if row.CompanyName == "" || row.JobTitle == "" || strings.TrimSpace(row.JobDescription) == "" {
-			badRequest(c, "each job needs company_name, job_title, and job_description")
+		if row.JobTitle == "" {
+			badRequest(c, "each contact needs a job_title or designation")
 			return
 		}
 		addr, err := mail.ParseAddress(row.ContactEmail)
@@ -146,45 +151,51 @@ func (h Handler) ImportEmailApplications(c *gin.Context) {
 		}
 		bestScore := -1
 		var best *resumeChoice
-		bestMatch := resume.Match{}
 		for i := range choices {
 			match := resume.MatchJob(choices[i].text, row.JobTitle+"\n"+row.JobDescription)
 			if match.Score > bestScore {
 				bestScore, best = match.Score, &choices[i]
-				bestMatch = match
 			}
 		}
 		if bestScore < 0 {
 			bestScore = 0
 		}
-		subject := "Application: " + row.JobTitle + " — " + row.CompanyName
-		body := fmt.Sprintf("Hello Hiring Team,\n\nI’m writing to apply for the %s role at %s. My experience appears to align with the position, and I’ve attached my resume for your review.\n\nI’d welcome the opportunity to discuss how I could contribute to your team.\n\nThank you for your time,\n[Your name]", row.JobTitle, row.CompanyName)
-		if len(bestMatch.MatchedSkills) > 0 {
-			skills := bestMatch.MatchedSkills
-			if len(skills) > 4 {
-				skills = skills[:4]
+		if in.ResumeID > 0 {
+			best = nil
+			for i := range choices {
+				if choices[i].id == in.ResumeID {
+					best = &choices[i]
+					break
+				}
 			}
-			body = fmt.Sprintf("Hello Hiring Team,\n\nI’m writing to apply for the %s role at %s. My background includes %s, which aligns with the role’s requirements. I’ve attached my resume for your review.\n\nI’d welcome the opportunity to discuss how I could contribute to your team.\n\nThank you for your time,\n[Your name]", row.JobTitle, row.CompanyName, strings.Join(skills, ", "))
-		}
-		if best != nil && h.AI.Enabled() {
-			if letter, err := h.AI.CoverLetter(ctx, best.text, row.JobTitle+"\n"+row.JobDescription); err == nil {
-				body = "Hello Hiring Team,\n\nI’m applying for the " + row.JobTitle + " role at " + row.CompanyName + ".\n\n" + letter + "\n\nThank you for your time,\n[Your name]"
+			if best == nil {
+				badRequest(c, "selected resume was not found")
+				return
+			}
+			bestScore = 0
+			if strings.TrimSpace(row.JobDescription) != "" {
+				bestScore = resume.MatchJob(best.text, row.JobTitle+"\n"+row.JobDescription).Score
 			}
 		}
+		rowType := normalizeEmailType(row.EmailType)
+		if rowType == "" {
+			rowType = defaultType
+		}
+		subject, body := defaultEmailDraft(rowType, row.JobTitle)
 		var resumeID any
 		if best != nil {
 			resumeID = best.id
 		}
-		status := "needs_review"
-		if best != nil && bestScore >= 60 {
-			status = "draft"
+		status := "draft"
+		if best == nil {
+			status = "needs_review"
 		}
 		var item emailApplication
 		var rid sql.NullInt64
-		err = tx.QueryRowContext(ctx, `INSERT INTO email_applications(company_name,contact_email,job_title,job_description,location,application_url,resume_id,match_score,email_subject,email_body,status)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,company_name,contact_email,job_title,job_description,location,application_url,resume_id,match_score,email_subject,email_body,status,created_at`,
-			row.CompanyName, row.ContactEmail, row.JobTitle, row.JobDescription, row.Location, row.ApplicationURL, resumeID, bestScore, subject, body, status).
-			Scan(&item.ID, &item.CompanyName, &item.ContactEmail, &item.JobTitle, &item.JobDescription, &item.Location, &item.ApplicationURL, &rid, &item.MatchScore, &item.EmailSubject, &item.EmailBody, &item.Status, &item.CreatedAt)
+		err = tx.QueryRowContext(ctx, `INSERT INTO email_applications(company_name,contact_email,job_title,job_description,location,application_url,resume_id,match_score,email_type,email_subject,email_body,status)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id,company_name,contact_email,job_title,job_description,location,application_url,email_type,resume_id,match_score,email_subject,email_body,status,created_at`,
+			row.CompanyName, row.ContactEmail, row.JobTitle, row.JobDescription, row.Location, row.ApplicationURL, resumeID, bestScore, rowType, subject, body, status).
+			Scan(&item.ID, &item.CompanyName, &item.ContactEmail, &item.JobTitle, &item.JobDescription, &item.Location, &item.ApplicationURL, &item.EmailType, &rid, &item.MatchScore, &item.EmailSubject, &item.EmailBody, &item.Status, &item.CreatedAt)
 		if err != nil {
 			serverError(c, err)
 			return
@@ -214,12 +225,45 @@ func (h Handler) UpdateEmailApplication(c *gin.Context) {
 	var in struct {
 		EmailSubject string `json:"email_subject"`
 		EmailBody    string `json:"email_body"`
+		EmailType    string `json:"email_type"`
+		ResumeID     int64  `json:"resume_id"`
 	}
-	if err := c.ShouldBindJSON(&in); err != nil || strings.TrimSpace(in.EmailSubject) == "" || strings.TrimSpace(in.EmailBody) == "" {
-		badRequest(c, "email_subject and email_body are required")
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badRequest(c, "invalid JSON body")
 		return
 	}
-	result, err := h.DB.ExecContext(c.Request.Context(), `UPDATE email_applications SET email_subject=$2,email_body=$3,status=CASE WHEN status='needs_review' THEN 'draft' ELSE status END,updated_at=NOW() WHERE id=$1 AND status<>'sent'`, id, strings.TrimSpace(in.EmailSubject), strings.TrimSpace(in.EmailBody))
+	in.EmailType = normalizeEmailType(in.EmailType)
+	if strings.TrimSpace(in.EmailSubject) == "" || strings.TrimSpace(in.EmailBody) == "" || in.EmailType == "" {
+		badRequest(c, "email_type, email_subject, and email_body are required")
+		return
+	}
+	var title, description string
+	if err := h.DB.QueryRowContext(c.Request.Context(), `SELECT job_title,job_description FROM email_applications WHERE id=$1 AND status<>'sent'`, id).Scan(&title, &description); err != nil {
+		if err == sql.ErrNoRows {
+			notFound(c, "editable email draft")
+		} else {
+			serverError(c, err)
+		}
+		return
+	}
+	var resumeValue any
+	score := 0
+	if in.ResumeID > 0 {
+		var text string
+		if err := h.DB.QueryRowContext(c.Request.Context(), `SELECT text_content FROM resumes WHERE id=$1 AND text_content IS NOT NULL`, in.ResumeID).Scan(&text); err != nil {
+			if err == sql.ErrNoRows {
+				badRequest(c, "selected resume was not found")
+			} else {
+				serverError(c, err)
+			}
+			return
+		}
+		resumeValue = in.ResumeID
+		if strings.TrimSpace(description) != "" {
+			score = resume.MatchJob(text, title+"\n"+description).Score
+		}
+	}
+	result, err := h.DB.ExecContext(c.Request.Context(), `UPDATE email_applications SET email_type=$2,email_subject=$3,email_body=$4,resume_id=$5,match_score=$6,status=CASE WHEN status='needs_review' THEN 'draft' ELSE status END,updated_at=NOW() WHERE id=$1 AND status<>'sent'`, id, in.EmailType, strings.TrimSpace(in.EmailSubject), strings.TrimSpace(in.EmailBody), resumeValue, score)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -240,160 +284,140 @@ func (h Handler) SendEmailApplication(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !gmailConfigured(h) {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "Gmail is not configured; set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN", "code": "gmail_not_configured"})
+	if h.Mailer == nil || !h.Mailer.Configured() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no mail provider is configured", "code": "sender_not_configured"})
 		return
 	}
-	ctx := c.Request.Context()
-	tx, err := h.DB.BeginTx(ctx, nil)
-	if err != nil {
-		serverError(c, err)
+	if err := h.sendEmailApplication(c.Request.Context(), id); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "email was not sent", "detail": err.Error()})
 		return
 	}
-	defer tx.Rollback()
-	var to, subject, body, fileKey, filename, contentType string
-	var score int
-	var resumeID sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT e.contact_email,e.email_subject,e.email_body,e.match_score,e.resume_id,COALESCE(r.file_key,''),COALESCE(r.original_filename,''),COALESCE(r.content_type,'') FROM email_applications e LEFT JOIN resumes r ON r.id=e.resume_id WHERE e.id=$1 AND e.status IN ('draft','failed') FOR UPDATE OF e`, id).Scan(&to, &subject, &body, &score, &resumeID, &fileKey, &filename, &contentType)
-	if err == sql.ErrNoRows {
-		notFound(c, "sendable email draft")
-		return
-	}
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	if !resumeID.Valid || fileKey == "" {
-		badRequest(c, "a matched resume file is required before sending")
-		return
-	}
-	if score < 60 {
-		badRequest(c, "resume match is below 60%; review this draft and choose a suitable resume before sending")
-		return
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE email_applications SET status='sending',provider_error='',updated_at=NOW() WHERE id=$1`, id); err != nil {
-		serverError(c, err)
-		return
-	}
-	if err = tx.Commit(); err != nil {
-		serverError(c, err)
-		return
-	}
-	path, err := h.Store.Path(fileKey)
-	if err == nil {
-		var data []byte
-		data, err = os.ReadFile(path)
-		if err == nil {
-			err = h.sendGmailApplication(ctx, to, subject, body, filename, contentType, data)
-		}
-	}
-	if err != nil {
-		_, _ = h.DB.ExecContext(context.Background(), `UPDATE email_applications SET status='failed',provider_error=$2,updated_at=NOW() WHERE id=$1`, id, err.Error())
-		c.JSON(http.StatusBadGateway, gin.H{"error": "mail provider send failed", "detail": err.Error()})
-		return
-	}
-	_, _ = h.DB.ExecContext(ctx, `UPDATE email_applications SET status='sent',sent_at=NOW(),updated_at=NOW() WHERE id=$1`, id)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "status": "sent"})
 }
 
-func gmailConfigured(h Handler) bool {
-	return strings.TrimSpace(h.GmailClientID) != "" && strings.TrimSpace(h.GmailClientSecret) != "" && strings.TrimSpace(h.GmailRefreshToken) != "" && strings.EqualFold(strings.TrimSpace(h.GmailUser), "omwakchaure1818@gmail.com")
+type batchSendResult struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
 }
 
-func (h Handler) sendGmailApplication(ctx context.Context, to, subject, body, filename, contentType string, attachment []byte) error {
-	form := url.Values{}
-	form.Set("client_id", h.GmailClientID)
-	form.Set("client_secret", h.GmailClientSecret)
-	form.Set("refresh_token", h.GmailRefreshToken)
-	form.Set("grant_type", "refresh_token")
-	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
+func (h Handler) SendEmailApplicationsBatch(c *gin.Context) {
+	if !h.requireDB(c) {
+		return
 	}
-	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	client := &http.Client{Timeout: 30 * time.Second}
-	tokenResp, err := client.Do(tokenReq)
-	if err != nil {
-		return fmt.Errorf("Gmail OAuth refresh failed: %w", err)
+	if h.Mailer == nil || !h.Mailer.Configured() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no mail provider is configured", "code": "sender_not_configured"})
+		return
 	}
-	defer tokenResp.Body.Close()
-	tokenData, _ := io.ReadAll(io.LimitReader(tokenResp.Body, 1<<20))
-	if tokenResp.StatusCode < 200 || tokenResp.StatusCode >= 300 {
-		return fmt.Errorf("Gmail OAuth refresh returned %d: %s", tokenResp.StatusCode, strings.TrimSpace(string(tokenData)))
+	var in struct {
+		IDs []int64 `json:"ids"`
 	}
-	var token struct {
-		AccessToken string `json:"access_token"`
+	if err := c.ShouldBindJSON(&in); err != nil || len(in.IDs) == 0 || len(in.IDs) > 20 {
+		badRequest(c, "provide between 1 and 20 draft IDs")
+		return
 	}
-	if err := json.Unmarshal(tokenData, &token); err != nil || token.AccessToken == "" {
-		return fmt.Errorf("Gmail OAuth response did not include an access token")
+	seen := map[int64]bool{}
+	results := make([]batchSendResult, 0, len(in.IDs))
+	for _, id := range in.IDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		result := batchSendResult{ID: id}
+		if err := h.sendEmailApplication(c.Request.Context(), id); err != nil {
+			result.Status, result.Error = "failed", err.Error()
+		} else {
+			result.Status = "sent"
+		}
+		results = append(results, result)
 	}
-
-	rawMessage, err := buildGmailMIME(h.GmailUser, to, subject, body, filename, contentType, attachment)
-	if err != nil {
-		return err
-	}
-	payload, err := json.Marshal(map[string]string{"raw": base64.RawURLEncoding.EncodeToString(rawMessage)})
-	if err != nil {
-		return err
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Authorization", "Bearer "+token.AccessToken)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		return fmt.Errorf("Gmail send request failed: %w", err)
-	}
-	defer response.Body.Close()
-	responseData, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Gmail API returned %d: %s", response.StatusCode, strings.TrimSpace(string(responseData)))
-	}
-	return nil
+	c.JSON(http.StatusOK, gin.H{"data": results, "sent": countBatch(results, "sent"), "failed": countBatch(results, "failed")})
 }
 
-func buildGmailMIME(from, to, subject, body, filename, contentType string, attachment []byte) ([]byte, error) {
-	var message bytes.Buffer
-	fmt.Fprintf(&message, "From: %s\r\nTo: %s\r\nReply-To: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\n", from, to, from, mime.QEncoding.Encode("UTF-8", subject))
-	writer := multipart.NewWriter(&message)
-	fmt.Fprintf(&message, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", writer.Boundary())
-	textHeader := textproto.MIMEHeader{}
-	textHeader.Set("Content-Type", "text/plain; charset=UTF-8")
-	textHeader.Set("Content-Transfer-Encoding", "8bit")
-	part, err := writer.CreatePart(textHeader)
+func countBatch(results []batchSendResult, status string) int {
+	count := 0
+	for _, result := range results {
+		if result.Status == status {
+			count++
+		}
+	}
+	return count
+}
+
+func (h Handler) sendEmailApplication(ctx context.Context, id int64) error {
+	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if _, err := io.WriteString(part, body); err != nil {
-		return nil, err
+	defer tx.Rollback()
+	var message mailer.Message
+	var fileKey string
+	err = tx.QueryRowContext(ctx, `SELECT e.contact_email,e.email_subject,e.email_body,COALESCE(r.file_key,''),COALESCE(r.original_filename,''),COALESCE(r.content_type,'')
+		FROM email_applications e LEFT JOIN resumes r ON r.id=e.resume_id WHERE e.id=$1 AND e.status IN ('draft','failed') FOR UPDATE OF e`, id).
+		Scan(&message.To, &message.Subject, &message.Body, &fileKey, &message.FileName, &message.ContentType)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("draft is not sendable; it may already be sent or currently sending")
 	}
-	if filename = strings.ReplaceAll(strings.ReplaceAll(filepath.Base(filename), "\r", ""), "\n", ""); filename == "" || filename == "." {
-		filename = "resume.pdf"
-	}
-	if _, _, err := mime.ParseMediaType(contentType); err != nil {
-		contentType = "application/octet-stream"
-	}
-	attachmentHeader := textproto.MIMEHeader{}
-	attachmentHeader.Set("Content-Type", contentType)
-	attachmentHeader.Set("Content-Transfer-Encoding", "base64")
-	attachmentHeader.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
-	part, err = writer.CreatePart(attachmentHeader)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	encoder := base64.NewEncoder(base64.StdEncoding, part)
-	if _, err := encoder.Write(attachment); err != nil {
-		return nil, err
+	if fileKey == "" {
+		return fmt.Errorf("choose a resume with an uploaded file before sending")
 	}
-	if err := encoder.Close(); err != nil {
-		return nil, err
+	if _, err := tx.ExecContext(ctx, `UPDATE email_applications SET status='sending',provider_error='',updated_at=NOW() WHERE id=$1`, id); err != nil {
+		return err
 	}
-	if err := writer.Close(); err != nil {
-		return nil, err
+	if err := tx.Commit(); err != nil {
+		return err
 	}
-	return message.Bytes(), nil
+	if h.Store == nil {
+		err = fmt.Errorf("resume file storage is unavailable")
+	} else {
+		path, pathErr := h.Store.Path(fileKey)
+		if pathErr != nil {
+			err = pathErr
+		} else {
+			message.Attachment, err = os.ReadFile(path)
+		}
+	}
+	message.From = ""
+	if err == nil {
+		err = h.Mailer.Send(ctx, message)
+	}
+	if err != nil {
+		_, _ = h.DB.ExecContext(context.Background(), `UPDATE email_applications SET status='failed',provider_error=$2,updated_at=NOW() WHERE id=$1`, id, err.Error())
+		return err
+	}
+	_, err = h.DB.ExecContext(context.Background(), `UPDATE email_applications SET status='sent',provider_error='',sent_at=NOW(),updated_at=NOW() WHERE id=$1`, id)
+	return err
+}
+
+func normalizeEmailType(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "application":
+		return "application"
+	case "introduction", "intro":
+		return "introduction"
+	case "follow_up", "follow-up", "followup":
+		return "follow_up"
+	default:
+		return ""
+	}
+}
+
+func defaultEmailDraft(kind, title string) (string, string) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "an opportunity"
+	}
+	switch normalizeEmailType(kind) {
+	case "introduction":
+		return "Interest in " + title + " opportunities", "Hello,\n\nI'm exploring " + title + " opportunities and wanted to introduce myself. My experience may be a good fit for your current or upcoming openings. I've attached my resume for your consideration.\n\nIf there's a suitable opportunity, I'd welcome the chance to speak.\n\nRegards,\n[Your name]"
+	case "follow_up":
+		return "Following up on my " + title + " application", "Hello,\n\nI'm following up on my application for a " + title + " position. I remain interested and would be happy to share any additional information that may be useful.\n\nThank you for your time.\n\nRegards,\n[Your name]"
+	default:
+		return "Application for " + title, "Hello,\n\nI'm reaching out to apply for the " + title + " position. My background and experience align with this kind of role, and I've attached my resume for your review.\n\nI'd be glad to share more about how I can contribute. Thank you for your time.\n\nRegards,\n[Your name]"
+	}
 }
 
 // ParseCompanyContactCSV converts a simple UTF-8 CSV upload to the canonical JSON row shape.

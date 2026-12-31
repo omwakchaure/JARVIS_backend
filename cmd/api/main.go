@@ -20,6 +20,7 @@ import (
 	"jarvis/backend/internal/connectors"
 	"jarvis/backend/internal/database"
 	"jarvis/backend/internal/handlers"
+	"jarvis/backend/internal/mailer"
 	"jarvis/backend/internal/server"
 	"jarvis/backend/internal/storage"
 )
@@ -67,8 +68,7 @@ func main() {
 	log.Printf("job feeds enabled: %s", strings.Join(enabled, ", "))
 
 	h := handlers.Handler{DB: db, Store: store, AI: aiClient, Fetcher: fetcher, MaxUploadSize: cfg.MaxUploadSize,
-		GmailClientID: cfg.GmailClientID, GmailClientSecret: cfg.GmailClientSecret,
-		GmailRefreshToken: cfg.GmailRefreshToken, GmailUser: cfg.GmailUser}
+		Mailer: mailer.NewGmail(cfg.GmailClientID, cfg.GmailClientSecret, cfg.GmailRefreshToken, cfg.GmailUser)}
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           server.New(h, cfg.FrontendOrigins),

@@ -14,19 +14,17 @@ import (
 
 	"jarvis/backend/internal/ai"
 	"jarvis/backend/internal/connectors"
+	"jarvis/backend/internal/mailer"
 	"jarvis/backend/internal/storage"
 )
 
 type Handler struct {
-	DB                *sql.DB
-	Store             *storage.Local
-	AI                *ai.Client
-	Fetcher           *connectors.Fetcher
-	MaxUploadSize     int64
-	GmailClientID     string
-	GmailClientSecret string
-	GmailRefreshToken string
-	GmailUser         string
+	DB            *sql.DB
+	Store         *storage.Local
+	AI            *ai.Client
+	Fetcher       *connectors.Fetcher
+	MaxUploadSize int64
+	Mailer        mailer.Sender
 }
 
 func (h Handler) Health(c *gin.Context) {

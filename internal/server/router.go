@@ -30,6 +30,7 @@ func New(h handlers.Handler, frontendOrigins []string) *gin.Engine {
 	api.POST("/email-applications/import", h.ImportEmailApplications)
 	api.PATCH("/email-applications/:id", h.UpdateEmailApplication)
 	api.POST("/email-applications/:id/send", h.SendEmailApplication)
+	api.POST("/email-applications/send-batch", h.SendEmailApplicationsBatch)
 	api.POST("/companies", h.CreateCompany)
 	api.PATCH("/companies/:id", h.UpdateCompany)
 	api.DELETE("/companies/:id", h.DeleteCompany)
