@@ -24,9 +24,10 @@ type Config struct {
 	AIAPIKey  string
 	AIModel   string
 
-	MailAPIURL string
-	MailAPIKey string
-	MailFrom   string
+	GmailClientID     string
+	GmailClientSecret string
+	GmailRefreshToken string
+	GmailUser         string
 
 	// Optional keys for keyword job feeds (all have free tiers). Key-free feeds always work.
 	JobCountry    string // two-letter country for Adzuna / JSearch, default "in"
@@ -50,26 +51,27 @@ func Load() Config {
 		autoHours = 0
 	}
 	return Config{
-		AppEnv:          get("APP_ENV", "development"),
-		Port:            get("PORT", "8080"),
-		FrontendOrigins: splitList(get("FRONTEND_ORIGIN", "http://localhost:3000")),
-		DatabaseURL:     os.Getenv("DATABASE_URL"),
-		UploadDir:       get("UPLOAD_DIR", "uploads"),
-		MaxUploadSize:   int64(maxMB) << 20,
-		AIBaseURL:       strings.TrimRight(os.Getenv("AI_BASE_URL"), "/"),
-		AIAPIKey:        os.Getenv("AI_API_KEY"),
-		AIModel:         os.Getenv("AI_MODEL"),
-		MailAPIURL:      strings.TrimRight(os.Getenv("MAIL_API_URL"), "/"),
-		MailAPIKey:      os.Getenv("MAIL_API_KEY"),
-		MailFrom:        os.Getenv("MAIL_FROM"),
-		JobCountry:      get("JOB_SEARCH_COUNTRY", "in"),
-		AdzunaAppID:     os.Getenv("ADZUNA_APP_ID"),
-		AdzunaAppKey:    os.Getenv("ADZUNA_APP_KEY"),
-		JoobleAPIKey:    os.Getenv("JOOBLE_API_KEY"),
-		JSearchAPIKey:   os.Getenv("JSEARCH_API_KEY"),
-		RapidAPIKey:     os.Getenv("RAPIDAPI_KEY"),
-		FindworkKey:     os.Getenv("FINDWORK_API_KEY"),
-		AutoScanHours:   autoHours,
+		AppEnv:            get("APP_ENV", "development"),
+		Port:              get("PORT", "8080"),
+		FrontendOrigins:   splitList(get("FRONTEND_ORIGIN", "http://localhost:3000")),
+		DatabaseURL:       os.Getenv("DATABASE_URL"),
+		UploadDir:         get("UPLOAD_DIR", "uploads"),
+		MaxUploadSize:     int64(maxMB) << 20,
+		AIBaseURL:         strings.TrimRight(os.Getenv("AI_BASE_URL"), "/"),
+		AIAPIKey:          os.Getenv("AI_API_KEY"),
+		AIModel:           os.Getenv("AI_MODEL"),
+		GmailClientID:     os.Getenv("GMAIL_CLIENT_ID"),
+		GmailClientSecret: os.Getenv("GMAIL_CLIENT_SECRET"),
+		GmailRefreshToken: os.Getenv("GMAIL_REFRESH_TOKEN"),
+		GmailUser:         get("GMAIL_USER", "omwakchaure1818@gmail.com"),
+		JobCountry:        get("JOB_SEARCH_COUNTRY", "in"),
+		AdzunaAppID:       os.Getenv("ADZUNA_APP_ID"),
+		AdzunaAppKey:      os.Getenv("ADZUNA_APP_KEY"),
+		JoobleAPIKey:      os.Getenv("JOOBLE_API_KEY"),
+		JSearchAPIKey:     os.Getenv("JSEARCH_API_KEY"),
+		RapidAPIKey:       os.Getenv("RAPIDAPI_KEY"),
+		FindworkKey:       os.Getenv("FINDWORK_API_KEY"),
+		AutoScanHours:     autoHours,
 	}
 }
 

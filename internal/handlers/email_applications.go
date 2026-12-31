@@ -9,9 +9,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/mail"
+	"net/textproto"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -79,7 +84,7 @@ func (h Handler) ListEmailApplications(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"data": out, "mail_configured": h.MailAPIURL != "" && h.MailAPIKey != "" && h.MailFrom != ""})
+	c.JSON(http.StatusOK, gin.H{"data": out, "mail_configured": gmailConfigured(h)})
 }
 
 func (h Handler) ImportEmailApplications(c *gin.Context) {
@@ -227,19 +232,6 @@ func (h Handler) UpdateEmailApplication(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-type mailAttachment struct {
-	Filename      string `json:"filename"`
-	ContentType   string `json:"content_type"`
-	ContentBase64 string `json:"content_base64"`
-}
-type mailRequest struct {
-	From        string           `json:"from"`
-	To          string           `json:"to"`
-	Subject     string           `json:"subject"`
-	Text        string           `json:"text"`
-	Attachments []mailAttachment `json:"attachments"`
-}
-
 func (h Handler) SendEmailApplication(c *gin.Context) {
 	if !h.requireDB(c) {
 		return
@@ -248,8 +240,8 @@ func (h Handler) SendEmailApplication(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if h.MailAPIURL == "" || h.MailAPIKey == "" || h.MailFrom == "" {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "mail provider is not configured; set MAIL_API_URL, MAIL_API_KEY, and MAIL_FROM", "code": "mail_not_configured"})
+	if !gmailConfigured(h) {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "Gmail is not configured; set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN", "code": "gmail_not_configured"})
 		return
 	}
 	ctx := c.Request.Context()
@@ -292,30 +284,7 @@ func (h Handler) SendEmailApplication(c *gin.Context) {
 		var data []byte
 		data, err = os.ReadFile(path)
 		if err == nil {
-			var payload mailRequest
-			payload = mailRequest{From: h.MailFrom, To: to, Subject: subject, Text: body, Attachments: []mailAttachment{{Filename: filename, ContentType: contentType, ContentBase64: base64.StdEncoding.EncodeToString(data)}}}
-			var raw []byte
-			raw, err = json.Marshal(payload)
-			if err == nil {
-				req, e := http.NewRequestWithContext(ctx, http.MethodPost, h.MailAPIURL, bytes.NewReader(raw))
-				err = e
-				if err == nil {
-					req.Header.Set("Content-Type", "application/json")
-					if h.MailAPIKey != "" {
-						req.Header.Set("Authorization", "Bearer "+h.MailAPIKey)
-					}
-					client := &http.Client{Timeout: 30 * time.Second}
-					var resp *http.Response
-					resp, err = client.Do(req)
-					if err == nil {
-						defer resp.Body.Close()
-						response, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-						if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-							err = fmt.Errorf("mail provider returned %d: %s", resp.StatusCode, strings.TrimSpace(string(response)))
-						}
-					}
-				}
-			}
+			err = h.sendGmailApplication(ctx, to, subject, body, filename, contentType, data)
 		}
 	}
 	if err != nil {
@@ -325,6 +294,106 @@ func (h Handler) SendEmailApplication(c *gin.Context) {
 	}
 	_, _ = h.DB.ExecContext(ctx, `UPDATE email_applications SET status='sent',sent_at=NOW(),updated_at=NOW() WHERE id=$1`, id)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "status": "sent"})
+}
+
+func gmailConfigured(h Handler) bool {
+	return strings.TrimSpace(h.GmailClientID) != "" && strings.TrimSpace(h.GmailClientSecret) != "" && strings.TrimSpace(h.GmailRefreshToken) != "" && strings.EqualFold(strings.TrimSpace(h.GmailUser), "omwakchaure1818@gmail.com")
+}
+
+func (h Handler) sendGmailApplication(ctx context.Context, to, subject, body, filename, contentType string, attachment []byte) error {
+	form := url.Values{}
+	form.Set("client_id", h.GmailClientID)
+	form.Set("client_secret", h.GmailClientSecret)
+	form.Set("refresh_token", h.GmailRefreshToken)
+	form.Set("grant_type", "refresh_token")
+	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{Timeout: 30 * time.Second}
+	tokenResp, err := client.Do(tokenReq)
+	if err != nil {
+		return fmt.Errorf("Gmail OAuth refresh failed: %w", err)
+	}
+	defer tokenResp.Body.Close()
+	tokenData, _ := io.ReadAll(io.LimitReader(tokenResp.Body, 1<<20))
+	if tokenResp.StatusCode < 200 || tokenResp.StatusCode >= 300 {
+		return fmt.Errorf("Gmail OAuth refresh returned %d: %s", tokenResp.StatusCode, strings.TrimSpace(string(tokenData)))
+	}
+	var token struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(tokenData, &token); err != nil || token.AccessToken == "" {
+		return fmt.Errorf("Gmail OAuth response did not include an access token")
+	}
+
+	rawMessage, err := buildGmailMIME(h.GmailUser, to, subject, body, filename, contentType, attachment)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]string{"raw": base64.RawURLEncoding.EncodeToString(rawMessage)})
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+token.AccessToken)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("Gmail send request failed: %w", err)
+	}
+	defer response.Body.Close()
+	responseData, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("Gmail API returned %d: %s", response.StatusCode, strings.TrimSpace(string(responseData)))
+	}
+	return nil
+}
+
+func buildGmailMIME(from, to, subject, body, filename, contentType string, attachment []byte) ([]byte, error) {
+	var message bytes.Buffer
+	fmt.Fprintf(&message, "From: %s\r\nTo: %s\r\nReply-To: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\n", from, to, from, mime.QEncoding.Encode("UTF-8", subject))
+	writer := multipart.NewWriter(&message)
+	fmt.Fprintf(&message, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", writer.Boundary())
+	textHeader := textproto.MIMEHeader{}
+	textHeader.Set("Content-Type", "text/plain; charset=UTF-8")
+	textHeader.Set("Content-Transfer-Encoding", "8bit")
+	part, err := writer.CreatePart(textHeader)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.WriteString(part, body); err != nil {
+		return nil, err
+	}
+	if filename = strings.ReplaceAll(strings.ReplaceAll(filepath.Base(filename), "\r", ""), "\n", ""); filename == "" || filename == "." {
+		filename = "resume.pdf"
+	}
+	if _, _, err := mime.ParseMediaType(contentType); err != nil {
+		contentType = "application/octet-stream"
+	}
+	attachmentHeader := textproto.MIMEHeader{}
+	attachmentHeader.Set("Content-Type", contentType)
+	attachmentHeader.Set("Content-Transfer-Encoding", "base64")
+	attachmentHeader.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	part, err = writer.CreatePart(attachmentHeader)
+	if err != nil {
+		return nil, err
+	}
+	encoder := base64.NewEncoder(base64.StdEncoding, part)
+	if _, err := encoder.Write(attachment); err != nil {
+		return nil, err
+	}
+	if err := encoder.Close(); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return message.Bytes(), nil
 }
 
 // ParseCompanyContactCSV converts a simple UTF-8 CSV upload to the canonical JSON row shape.

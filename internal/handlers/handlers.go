@@ -18,14 +18,15 @@ import (
 )
 
 type Handler struct {
-	DB            *sql.DB
-	Store         *storage.Local
-	AI            *ai.Client
-	Fetcher       *connectors.Fetcher
-	MaxUploadSize int64
-	MailAPIURL    string
-	MailAPIKey    string
-	MailFrom      string
+	DB                *sql.DB
+	Store             *storage.Local
+	AI                *ai.Client
+	Fetcher           *connectors.Fetcher
+	MaxUploadSize     int64
+	GmailClientID     string
+	GmailClientSecret string
+	GmailRefreshToken string
+	GmailUser         string
 }
 
 func (h Handler) Health(c *gin.Context) {
